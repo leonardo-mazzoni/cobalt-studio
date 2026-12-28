@@ -1,0 +1,68 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --bg-canvas: #090b10;
+    --bg-surface: #111520;
+    --bg-elevated: #181e2e;
+    --border-subtle: #232b3e;
+    --accent-primary: #2563eb;
+    --accent-hover: #3b82f6;
+    --accent-glow: #60a5fa;
+    --accent-ai: #06b6d4;
+  }
+
+  * {
+    box-sizing: border-box;
+    border-color: var(--border-subtle);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg-canvas);
+    color: #f8fafc;
+    font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    overflow: hidden;
+  }
+}
+
+.font-mono-tech {
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+}
+
+/* Padrão quadriculado escuro para inspeção de transparência PNG/WebP */
+.checkerboard-dark {
+  background-color: #111520;
+  background-image:
+    linear-gradient(45deg, #1b2234 25%, transparent 25%),
+    linear-gradient(-45deg, #1b2234 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #1b2234 75%),
+    linear-gradient(-45deg, transparent 75%, #1b2234 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0px;
+}
+
+/* Scrollbar discreta no tema Obsidian & Cobalt */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #090b10;
+}
+::-webkit-scrollbar-thumb {
+  background: #232b3e;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #2563eb;
+}
+
+input[type="range"] {
+  accent-color: #2563eb;
+}

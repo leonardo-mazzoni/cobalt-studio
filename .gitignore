@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+dist/
+dist-ssr/
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
+*.sig
+
+# Signing keys (NEVER commit private keys!)
+*.key
+.env
+.env.*
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
