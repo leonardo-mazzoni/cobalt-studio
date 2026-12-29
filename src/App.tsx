@@ -57,6 +57,9 @@ const DOC_EXTENSIONS = new Set([
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("converter");
+  const [securityInitialTab, setSecurityInitialTab] = useState<
+    "overview" | "logs"
+  >("overview");
   const [files, setFiles] = useState<ImageInfo[]>([]);
   const [docs, setDocs] = useState<DocInfo[]>([]);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
@@ -207,7 +210,10 @@ export default function App() {
     <div className="flex h-screen w-screen overflow-hidden bg-[#090B10] text-[#F8FAFC]">
       <Sidebar
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={(t) => {
+          if (t === "security") setSecurityInitialTab("overview");
+          setActiveTab(t);
+        }}
         queueCount={files.length}
         sysInfo={sysInfo}
         hasUpdateAvailable={Boolean(availableUpdate?.available)}
@@ -276,6 +282,10 @@ export default function App() {
             }
             onClearDocs={() => setDocs([])}
             onAddImages={handleAddFiles}
+            onOpenLogs={() => {
+              setSecurityInitialTab("logs");
+              setActiveTab("security");
+            }}
           />
         )}
 
@@ -286,6 +296,7 @@ export default function App() {
             onChangeChannel={handleChangeChannel}
             availableUpdate={availableUpdate}
             onUpdateFound={setAvailableUpdate}
+            initialSubTab={securityInitialTab}
           />
         )}
       </main>

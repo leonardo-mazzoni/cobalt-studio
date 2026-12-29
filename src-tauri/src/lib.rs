@@ -1,5 +1,6 @@
 mod commands;
 mod engines;
+mod logger;
 mod models;
 mod security;
 mod updater;
@@ -34,8 +35,13 @@ pub fn run() {
             commands::images_to_pdf,
             commands::merge_pdfs,
             commands::split_pdf,
+            commands::install_libreoffice_engine,
             commands::check_channel_update,
             commands::install_pending_update,
+            commands::get_app_logs,
+            commands::clear_app_logs,
+            commands::export_diagnostic_logs,
+            commands::get_logs_folder,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao inicializar Cobalt Studio");

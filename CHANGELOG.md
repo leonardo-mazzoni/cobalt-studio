@@ -5,6 +5,22 @@ Você pode baixar a versão mais recente ou qualquer versão anterior diretament
 
 ---
 
+## [v0.2.5-beta.3] — Fase 3 (Beta): Logs Exportáveis + Correção Real DOCX ↔ PDF
+**Canal:** Beta (Pre-release de testes)
+
+### Correções e Melhorias
+- **Sistema Completo de Logs Locais & Diagnóstico Exportável:**
+  - Salva registros estruturados em `%LOCALAPPDATA%\CobaltStudio\logs\cobalt-studio.jsonl` com módulo exato, horário, mensagem legível e detalhes técnicos (`exit_code`, `stderr`, motor utilizado).
+  - Nova tela **Segurança & Update → Logs & Diagnóstico** (também acessível pelo botão **Ver Logs** na aba Documentos & PDF) com filtros (`Todos`, `ERROR`, `WARN`, `INFO`), botão **Copiar**, **Exportar Relatório (.txt)** e **Abrir Pasta**.
+- **Correção definitiva de `DOCX → PDF` (Edge Headless em processo GUI):**
+  - Removido prefixo `\\?\` de caminhos Windows em subprocessos externos, adicionado `CREATE_NO_WINDOW`, `stdin/stdout/stderr` isolados e fallback automático `--headless=new` → `--headless`.
+  - Novo **Extrator Rico OOXML em Rust** que embute **todas as imagens (`word/media/*`) e tabelas (`<w:tbl>`)** no HTML antes da geração do PDF, funcionando mesmo sem LibreOffice instalado.
+- **Política Honesta de Alta Fidelidade para `PDF → DOCX` + Instalação Guiada do LibreOffice:**
+  - Prioriza **LibreOffice Headless (`writer_pdf_import`)** e **Microsoft Word COM** (quando presentes) para preservar imagens, tabelas e layout completo em `PDF ↔ DOCX`.
+  - Bloqueia a geração enganosa de `.docx` em branco sem imagens quando não há motor Office instalado, oferecendo um botão **Instalar LibreOffice (Gratuito)** direto na interface + botão **Reverificar**.
+
+---
+
 ## [v0.2.5-beta.2] — Fase 3 (Beta) sincronizada com Hotfix `v0.2.1`
 **Canal:** Beta (Pre-release de testes)
 

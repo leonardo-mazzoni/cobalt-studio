@@ -1,22 +1,24 @@
 use crate::engines::doc_engine::{
-    get_doc_engines_status, inspect_single_document, run_convert_documents_batch,
-    run_images_to_pdf, run_merge_pdfs, run_split_pdf, DocConvertBatchRequest, DocEnginesStatus,
-    DocInfo, ImagesToPdfRequest, MergePdfsRequest, SplitPdfRequest,
+    get_doc_engines_status, inspect_single_document, launch_libreoffice_install,
+    run_convert_documents_batch, run_images_to_pdf, run_merge_pdfs, run_split_pdf,
+    DocConvertBatchRequest, DocEnginesStatus, DocInfo, ImagesToPdfRequest, MergePdfsRequest,
+    SplitPdfRequest,
 };
 use crate::engines::image_engine::{
     inspect_single_image, run_convert_batch, BatchReport, ConvertBatchRequest, FileProcessResult,
     ImageInfo,
 };
 use crate::engines::onnx_ai::{
-    get_ai_runtime_status, preview_inpaint_lama, preview_remove_background, preview_upscale_2x,
-    run_remove_bg_batch, run_upscale_batch, save_inpaint_lama, unload_active_model,
-    AiPreviewResult, AiRuntimeStatus, RemoveBgBatchRequest, RemoveBgOptions, SaveInpaintRequest,
-    UpscaleBatchRequest, UpscaleOptions,
+    get_ai_runtime_status, is_directml_available, preview_inpaint_lama, preview_remove_background,
+    preview_upscale_2x, run_remove_bg_batch, run_upscale_batch, save_inpaint_lama,
+    unload_active_model, AiPreviewResult, AiRuntimeStatus, RemoveBgBatchRequest, RemoveBgOptions,
+    SaveInpaintRequest, UpscaleBatchRequest, UpscaleOptions,
 };
 use crate::engines::product_std::{
     preview_product, run_standardize_batch, ProductPresetConfig, ProductPreviewResult,
     StandardizeBatchRequest,
 };
+use crate::logger::{self, LogEntry};
 use crate::models::manager::{delete_model, download_model, list_models_status, ModelStatus};
 use crate::security::{MAX_DECODE_ALLOC_BYTES, MAX_IMAGE_DIMENSION, MAX_INPUT_FILE_BYTES};
 use crate::updater::{
@@ -239,6 +241,55 @@ pub async fn split_pdf(request: SplitPdfRequest) -> Result<BatchReport, String> 
     tauri::async_runtime::spawn_blocking(move || run_split_pdf(request))
         .await
         .map_err(|e| format!("Falha ao dividir PDF: {}", e))?
+}
+
+#[tauri::command]
+pub fn install_libreoffice_engine() -> Result<String, String> {
+    launch_libreoffice_install()
+}
+
+// === LOGS LOCAIS & DIAGNÓSTICO EXPORTÁVEL ===
+
+#[tauri::command]
+pub fn get_app_logs(limit: Option<usize>) -> Result<Vec<LogEntry>, String> {
+    logger::read_recent_logs(limit.unwrap_or(200).clamp(10, 1000))
+}
+
+#[tauri::command]
+pub fn clear_app_logs() -> Result<(), String> {
+    logger::clear_logs()
+}
+
+#[tauri::command]
+pub fn get_logs_folder() -> Result<String, String> {
+    logger::logs_dir().map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn export_diagnostic_logs(output_path: String, app: AppHandle) -> Result<String, String> {
+    let eng = get_doc_engines_status();
+    let doc_summary = format!(
+        "RustPDF=OK | Edge={} | LibreOffice={} | MSWord={} | Pandoc={}",
+        eng.edge_headless_available,
+        eng.libreoffice_available,
+        eng.ms_word_available,
+        eng.pandoc_available
+    );
+    let report = logger::format_diagnostic_report(
+        &app.package_info().version.to_string(),
+        rayon::current_num_threads(),
+        is_directml_available(),
+        &doc_summary,
+    )?;
+
+    let target = std::path::PathBuf::from(output_path.trim());
+    crate::security::atomic_write_bytes(&target, report.as_bytes())?;
+    logger::log_info(
+        "logger::export",
+        "Relatório de diagnóstico exportado com sucesso.",
+        Some(&format!("destino={}", target.display())),
+    );
+    Ok(target.to_string_lossy().to_string())
 }
 
 // === HOTFIX v0.2.1 SINCRONIZADA: SELETOR DE CANAL ESTÁVEL / BETA ===

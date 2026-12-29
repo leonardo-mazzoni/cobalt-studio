@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
 import type {
@@ -14,6 +14,7 @@ import type {
   FileProcessResult,
   ImageInfo,
   ImagesToPdfRequest,
+  LogEntry,
   MergePdfsRequest,
   ModelStatus,
   ProductPresetConfig,
@@ -250,4 +251,32 @@ export async function mergePdfs(
 
 export async function splitPdf(request: SplitPdfRequest): Promise<BatchReport> {
   return invoke<BatchReport>("split_pdf", { request });
+}
+
+export async function installLibreOfficeEngine(): Promise<string> {
+  return invoke<string>("install_libreoffice_engine");
+}
+
+// === LOGS LOCAIS & DIAGNÓSTICO ===
+
+export async function getAppLogs(limit = 200): Promise<LogEntry[]> {
+  return invoke<LogEntry[]>("get_app_logs", { limit });
+}
+
+export async function clearAppLogs(): Promise<void> {
+  return invoke<void>("clear_app_logs");
+}
+
+export async function getLogsFolder(): Promise<string> {
+  return invoke<string>("get_logs_folder");
+}
+
+export async function exportDiagnosticLogs(): Promise<string | null> {
+  const target = await save({
+    title: "Exportar Relatório de Logs do Cobalt Studio",
+    defaultPath: "cobalt-studio-diagnostico.txt",
+    filters: [{ name: "Relatório de Logs", extensions: ["txt", "log"] }],
+  });
+  if (!target) return null;
+  return invoke<string>("export_diagnostic_logs", { outputPath: target });
 }

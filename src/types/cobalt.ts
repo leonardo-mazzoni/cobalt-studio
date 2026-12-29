@@ -26,8 +26,19 @@ export interface DocEnginesStatus {
   edgePath: string | null;
   libreofficeAvailable: boolean;
   libreofficePath: string | null;
+  msWordAvailable: boolean;
+  msWordPath: string | null;
   pandocAvailable: boolean;
   pandocPath: string | null;
+  highFidelityPdfToDocx: boolean;
+}
+
+export interface LogEntry {
+  timestamp: string;
+  level: "INFO" | "WARN" | "ERROR" | string;
+  module: string;
+  message: string;
+  details: string | null;
 }
 
 export interface DocInfo {

@@ -1,10 +1,12 @@
 use crate::engines::image_engine::{
     decode_image_safe, flatten_alpha_on_rgb, BatchProgressEvent, BatchReport, FileProcessResult,
 };
+use crate::logger;
 use crate::security::{
     atomic_write_bytes, resolve_safe_output_path, sanitize_filename_stem, sha256_hex,
     validate_input_file, validate_output_dir, MAX_INPUT_FILE_BYTES,
 };
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use image::codecs::jpeg::JpegEncoder;
 use image::ImageEncoder;
 use lopdf::{dictionary, Document, Object, ObjectId, Stream};
@@ -12,15 +14,21 @@ use pulldown_cmark::{html as md_html, Options as MdOptions, Parser as MdParser};
 use quick_xml::events::Event as XmlEvent;
 use quick_xml::Reader as XmlReader;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const ALLOWED_DOC_EXTENSIONS: &[&str] = &[
     "pdf", "docx", "doc", "pptx", "ppt", "xlsx", "xls", "odt", "ods", "odp", "rtf", "md",
@@ -35,8 +43,11 @@ pub struct DocEnginesStatus {
     pub edge_path: Option<String>,
     pub libreoffice_available: bool,
     pub libreoffice_path: Option<String>,
+    pub ms_word_available: bool,
+    pub ms_word_path: Option<String>,
     pub pandoc_available: bool,
     pub pandoc_path: Option<String>,
+    pub high_fidelity_pdf_to_docx: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -87,13 +98,25 @@ pub struct SplitPdfRequest {
     pub overwrite_existing: bool,
 }
 
+/// Remove o prefixo UNC estendido `\\?\` retornado por `fs::canonicalize` no Windows,
+/// evitando erros em subprocessos externos (Edge, LibreOffice, PowerShell) e poluindo a UI.
+pub fn strip_windows_verbatim(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(stripped) = s.strip_prefix("\\\\?\\") {
+        PathBuf::from(stripped)
+    } else {
+        path.to_path_buf()
+    }
+}
+
 pub fn validate_doc_file(raw_path: &str) -> Result<PathBuf, String> {
     if raw_path.trim().is_empty() {
         return Err("Caminho de documento vazio.".to_string());
     }
     let canonical = fs::canonicalize(PathBuf::from(raw_path))
-        .map_err(|_| format!("Documento não encontrado ou inacessível: {}", raw_path))?;
-    let meta = fs::metadata(&canonical)
+        .map_err(|e| format!("Documento não encontrado ou inacessível ({}): {}", raw_path, e))?;
+    let clean = strip_windows_verbatim(&canonical);
+    let meta = fs::metadata(&clean)
         .map_err(|e| format!("Falha ao ler metadados do documento: {}", e))?;
     if !meta.is_file() {
         return Err("O caminho não é um arquivo regular.".to_string());
@@ -104,7 +127,7 @@ pub fn validate_doc_file(raw_path: &str) -> Result<PathBuf, String> {
     if meta.len() > MAX_INPUT_FILE_BYTES {
         return Err("O documento excede o limite seguro de 150 MB.".to_string());
     }
-    let ext = canonical
+    let ext = clean
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
@@ -112,7 +135,7 @@ pub fn validate_doc_file(raw_path: &str) -> Result<PathBuf, String> {
     if !ALLOWED_DOC_EXTENSIONS.contains(&ext.as_str()) {
         return Err(format!("Formato de documento não suportado: .{}", ext));
     }
-    Ok(canonical)
+    Ok(clean)
 }
 
 fn find_executable(candidates: &[&str], cmd_name: &str) -> Option<PathBuf> {
@@ -143,6 +166,18 @@ pub fn detect_libreoffice() -> Option<PathBuf> {
     )
 }
 
+pub fn detect_ms_word() -> Option<PathBuf> {
+    find_executable(
+        &[
+            "C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE",
+            "C:\\Program Files (x86)\\Microsoft Office\\root\\Office16\\WINWORD.EXE",
+            "C:\\Program Files\\Microsoft Office\\Office16\\WINWORD.EXE",
+            "C:\\Program Files (x86)\\Microsoft Office\\Office16\\WINWORD.EXE",
+        ],
+        "WINWORD.EXE",
+    )
+}
+
 pub fn detect_edge_headless() -> Option<PathBuf> {
     find_executable(
         &[
@@ -162,7 +197,13 @@ pub fn detect_pandoc() -> Option<PathBuf> {
     ];
     if let Some(local) = dirs::data_local_dir() {
         candidates.push(local.join("Pandoc").join("pandoc.exe"));
-        candidates.push(local.join("CobaltStudio").join("tools").join("pandoc").join("pandoc.exe"));
+        candidates.push(
+            local
+                .join("CobaltStudio")
+                .join("tools")
+                .join("pandoc")
+                .join("pandoc.exe"),
+        );
     }
     for p in candidates {
         if p.is_file() {
@@ -175,25 +216,59 @@ pub fn detect_pandoc() -> Option<PathBuf> {
 pub fn get_doc_engines_status() -> DocEnginesStatus {
     let edge = detect_edge_headless();
     let lo = detect_libreoffice();
+    let word = detect_ms_word();
     let pandoc = detect_pandoc();
+    let high_fidelity = lo.is_some() || word.is_some();
     DocEnginesStatus {
         rust_native_pdf: true,
         edge_headless_available: edge.is_some(),
         edge_path: edge.map(|p| p.to_string_lossy().to_string()),
         libreoffice_available: lo.is_some(),
         libreoffice_path: lo.map(|p| p.to_string_lossy().to_string()),
+        ms_word_available: word.is_some(),
+        ms_word_path: word.map(|p| p.to_string_lossy().to_string()),
         pandoc_available: pandoc.is_some(),
         pandoc_path: pandoc.map(|p| p.to_string_lossy().to_string()),
+        high_fidelity_pdf_to_docx: high_fidelity,
+    }
+}
+
+pub fn launch_libreoffice_install() -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        logger::log_info(
+            "doc_engine::install_libreoffice",
+            "Iniciando instalação guiada do LibreOffice via winget.",
+            None,
+        );
+        // Abre uma janela PowerShell visível para o usuário aprovar o UAC e acompanhar o progresso
+        Command::new("powershell.exe")
+            .args([
+                "-NoExit",
+                "-Command",
+                "Write-Host 'Instalando LibreOffice (Motor Office Offline para o Cobalt Studio)...' -ForegroundColor Cyan; winget install TheDocumentFoundation.LibreOffice --accept-package-agreements --accept-source-agreements; Write-Host ''; Write-Host 'Concluido! Volte ao Cobalt Studio e clique em Reverificar Motores.' -ForegroundColor Green",
+            ])
+            .spawn()
+            .map_err(|e| {
+                let msg = format!("Não foi possível abrir o instalador winget: {}", e);
+                logger::log_error("doc_engine::install_libreoffice", &msg, None);
+                msg
+            })?;
+        Ok("Instalador do LibreOffice aberto. Após concluir, clique em 'Reverificar Motores'.".to_string())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Instalação automática via winget disponível apenas no Windows.".to_string())
     }
 }
 
 pub fn inspect_single_document(raw_path: &str) -> Result<DocInfo, String> {
-    let canonical = validate_doc_file(raw_path)?;
-    let bytes = fs::read(&canonical).map_err(|e| format!("Erro ao ler documento: {}", e))?;
+    let clean = validate_doc_file(raw_path)?;
+    let bytes = fs::read(&clean).map_err(|e| format!("Erro ao ler documento: {}", e))?;
     let size_bytes = bytes.len() as u64;
     let sha256_short = sha256_hex(&bytes).chars().take(12).collect();
 
-    let ext = canonical
+    let ext = clean
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_uppercase())
@@ -205,14 +280,14 @@ pub fn inspect_single_document(raw_path: &str) -> Result<DocInfo, String> {
         None
     };
 
-    let file_name = canonical
+    let file_name = clean
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("documento")
         .to_string();
 
     Ok(DocInfo {
-        path: canonical.to_string_lossy().to_string(),
+        path: clean.to_string_lossy().to_string(),
         file_name,
         format: ext,
         size_bytes,
@@ -227,7 +302,7 @@ pub fn run_images_to_pdf(req: ImagesToPdfRequest) -> Result<FileProcessResult, S
     if req.input_paths.is_empty() {
         return Err("Nenhuma imagem selecionada para criar o PDF.".to_string());
     }
-    let output_dir = validate_output_dir(&req.output_dir)?;
+    let output_dir = strip_windows_verbatim(&validate_output_dir(&req.output_dir)?);
 
     let mut doc = Document::with_version("1.5");
     let pages_id = doc.new_object_id();
@@ -260,7 +335,6 @@ pub fn run_images_to_pdf(req: ImagesToPdfRequest) -> Result<FileProcessResult, S
             let dy = (ph - dh) / 2.0;
             (pw, ph, dw, dh, dx, dy)
         } else {
-            // Ajusta página ao tamanho da imagem em pontos (96 DPI -> 72 pt)
             let pw = (iw as f32 * 0.75).clamp(72.0, 4000.0);
             let ph = (ih as f32 * 0.75).clamp(72.0, 4000.0);
             (pw, ph, pw, ph, 0.0, 0.0)
@@ -339,8 +413,14 @@ pub fn run_images_to_pdf(req: ImagesToPdfRequest) -> Result<FileProcessResult, S
     let out_len = pdf_bytes.len() as u64;
     atomic_write_bytes(&out_path, &pdf_bytes)?;
 
+    logger::log_info(
+        "doc_engine::images_to_pdf",
+        &format!("PDF gerado com {} imagem(ns)", req.input_paths.len()),
+        Some(&format!("saida={} ({} bytes)", out_path.display(), out_len)),
+    );
+
     Ok(FileProcessResult {
-        input_path: first_source.to_string_lossy().to_string(),
+        input_path: strip_windows_verbatim(&first_source).to_string_lossy().to_string(),
         output_path: Some(out_path.to_string_lossy().to_string()),
         input_bytes: total_input_bytes,
         output_bytes: out_len,
@@ -356,17 +436,17 @@ pub fn run_merge_pdfs(req: MergePdfsRequest) -> Result<FileProcessResult, String
     if req.input_paths.len() < 2 {
         return Err("Selecione pelo menos 2 arquivos PDF para juntar.".to_string());
     }
-    let output_dir = validate_output_dir(&req.output_dir)?;
+    let output_dir = strip_windows_verbatim(&validate_output_dir(&req.output_dir)?);
 
     let mut docs = Vec::new();
     let mut total_input_bytes = 0u64;
     let first_source = validate_doc_file(&req.input_paths[0])?;
 
     for raw in &req.input_paths {
-        let canonical = validate_doc_file(raw)?;
-        total_input_bytes += fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
-        let d = Document::load(&canonical)
-            .map_err(|e| format!("Falha ao abrir PDF '{}': {}", canonical.display(), e))?;
+        let clean = validate_doc_file(raw)?;
+        total_input_bytes += fs::metadata(&clean).map(|m| m.len()).unwrap_or(0);
+        let d = Document::load(&clean)
+            .map_err(|e| format!("Falha ao abrir PDF '{}': {}", clean.display(), e))?;
         docs.push(d);
     }
 
@@ -479,6 +559,12 @@ pub fn run_merge_pdfs(req: MergePdfsRequest) -> Result<FileProcessResult, String
     let out_len = pdf_bytes.len() as u64;
     atomic_write_bytes(&out_path, &pdf_bytes)?;
 
+    logger::log_info(
+        "doc_engine::merge_pdfs",
+        &format!("{} PDFs unidos ({} páginas)", req.input_paths.len(), documents_pages.len()),
+        Some(&format!("saida={}", out_path.display())),
+    );
+
     Ok(FileProcessResult {
         input_path: first_source.to_string_lossy().to_string(),
         output_path: Some(out_path.to_string_lossy().to_string()),
@@ -532,10 +618,10 @@ fn parse_page_selection(spec: &str, total_pages: u32) -> Result<Vec<u32>, String
 }
 
 pub fn run_split_pdf(req: SplitPdfRequest) -> Result<BatchReport, String> {
-    let canonical = validate_doc_file(&req.input_path)?;
-    let output_dir = validate_output_dir(&req.output_dir)?;
-    let input_bytes = fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
-    let source_doc = Document::load(&canonical)
+    let clean = validate_doc_file(&req.input_path)?;
+    let output_dir = strip_windows_verbatim(&validate_output_dir(&req.output_dir)?);
+    let input_bytes = fs::metadata(&clean).map(|m| m.len()).unwrap_or(0);
+    let source_doc = Document::load(&clean)
         .map_err(|e| format!("Falha ao abrir PDF para dividir: {}", e))?;
 
     let total_pages = source_doc.get_pages().len() as u32;
@@ -543,7 +629,7 @@ pub fn run_split_pdf(req: SplitPdfRequest) -> Result<BatchReport, String> {
         return Err("O PDF não possui páginas.".to_string());
     }
 
-    let orig_stem = canonical
+    let orig_stem = clean
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("documento");
@@ -568,14 +654,14 @@ pub fn run_split_pdf(req: SplitPdfRequest) -> Result<BatchReport, String> {
                 &stem,
                 "pdf",
                 req.overwrite_existing,
-                &canonical,
+                &clean,
             )?;
             let hash = sha256_hex(&out_buf);
             let len = out_buf.len() as u64;
             atomic_write_bytes(&out_path, &out_buf)?;
 
             items.push(FileProcessResult {
-                input_path: canonical.to_string_lossy().to_string(),
+                input_path: clean.to_string_lossy().to_string(),
                 output_path: Some(out_path.to_string_lossy().to_string()),
                 input_bytes: input_bytes / (total_pages as u64).max(1),
                 output_bytes: len,
@@ -603,14 +689,14 @@ pub fn run_split_pdf(req: SplitPdfRequest) -> Result<BatchReport, String> {
             &stem,
             "pdf",
             req.overwrite_existing,
-            &canonical,
+            &clean,
         )?;
         let hash = sha256_hex(&out_buf);
         let len = out_buf.len() as u64;
         atomic_write_bytes(&out_path, &out_buf)?;
 
         items.push(FileProcessResult {
-            input_path: canonical.to_string_lossy().to_string(),
+            input_path: clean.to_string_lossy().to_string(),
             output_path: Some(out_path.to_string_lossy().to_string()),
             input_bytes,
             output_bytes: len,
@@ -635,7 +721,7 @@ pub fn run_split_pdf(req: SplitPdfRequest) -> Result<BatchReport, String> {
     })
 }
 
-// === EXTRATORES E ESCRITORES NATIVOS (OOXML DOCX/PPTX, PDF, MD, HTML, TXT) ===
+// === EXTRATORES RICOS OOXML (IMAGENS + TABELAS + TEXTO) ===
 
 fn escape_xml(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -649,6 +735,211 @@ fn escape_html(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+
+fn mime_from_path(path: &str) -> &'static str {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".gif") {
+        "image/gif"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".bmp") {
+        "image/bmp"
+    } else if lower.ends_with(".svg") {
+        "image/svg+xml"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+fn read_docx_rels(archive: &mut ZipArchive<File>) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Ok(mut rels_file) = archive.by_name("word/_rels/document.xml.rels") else {
+        return map;
+    };
+    let mut xml = String::new();
+    if rels_file.read_to_string(&mut xml).is_err() {
+        return map;
+    }
+
+    let mut reader = XmlReader::from_str(&xml);
+    loop {
+        match reader.read_event() {
+            Ok(XmlEvent::Empty(e)) | Ok(XmlEvent::Start(e)) => {
+                if e.local_name().as_ref() == b"Relationship" {
+                    let mut id = None;
+                    let mut target = None;
+                    for attr in e.attributes().flatten() {
+                        match attr.key.as_ref() {
+                            b"Id" => id = attr.unescape_value().ok().map(|v| v.into_owned()),
+                            b"Target" => target = attr.unescape_value().ok().map(|v| v.into_owned()),
+                            _ => {}
+                        }
+                    }
+                    if let (Some(i), Some(t)) = (id, target) {
+                        let full = if t.starts_with("word/") {
+                            t
+                        } else {
+                            format!("word/{}", t.trim_start_matches("./"))
+                        };
+                        map.insert(i, full);
+                    }
+                }
+            }
+            Ok(XmlEvent::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    map
+}
+
+fn load_media_data_urls(
+    archive: &mut ZipArchive<File>,
+    rels: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for (rid, zip_path) in rels {
+        let mime = mime_from_path(zip_path);
+        if !mime.starts_with("image/") {
+            continue;
+        }
+        if let Ok(mut f) = archive.by_name(zip_path) {
+            let mut bytes = Vec::new();
+            if f.read_to_end(&mut bytes).is_ok() && !bytes.is_empty() && bytes.len() <= 20 * 1024 * 1024 {
+                let data_url = format!("data:{};base64,{}", mime, BASE64.encode(bytes));
+                out.insert(rid.clone(), data_url);
+            }
+        }
+    }
+    out
+}
+
+/// Extrai HTML rico de um `.docx`, preservando parágrafos, tabelas (<w:tbl>) e TODAS as imagens
+/// embutidas em `word/media/*` como data URLs inline!
+fn extract_docx_rich_html(path: &Path) -> Result<(String, usize), String> {
+    let file = File::open(path).map_err(|e| format!("Falha ao abrir DOCX: {}", e))?;
+    let mut archive = ZipArchive::new(file).map_err(|e| format!("DOCX inválido: {}", e))?;
+
+    let rels = read_docx_rels(&mut archive);
+    let media_map = load_media_data_urls(&mut archive, &rels);
+
+    let mut xml_file = archive
+        .by_name("word/document.xml")
+        .map_err(|_| "Arquivo word/document.xml não encontrado no DOCX.".to_string())?;
+    let mut xml_content = String::new();
+    xml_file
+        .read_to_string(&mut xml_content)
+        .map_err(|e| format!("Erro ao ler XML do DOCX: {}", e))?;
+
+    let mut reader = XmlReader::from_str(&xml_content);
+    let mut html = String::new();
+    let mut in_text = false;
+    let mut para_buf = String::new();
+    let mut img_count = 0usize;
+
+    let flush_para = |buf: &mut String, out: &mut String| {
+        if !buf.trim().is_empty() {
+            out.push_str("<p>");
+            out.push_str(buf);
+            out.push_str("</p>\n");
+        }
+        buf.clear();
+    };
+
+    loop {
+        match reader.read_event() {
+            Ok(XmlEvent::Start(e)) => {
+                let lname = e.local_name();
+                match lname.as_ref() {
+                    b"tbl" => {
+                        flush_para(&mut para_buf, &mut html);
+                        html.push_str("<table>");
+                    }
+                    b"tr" => html.push_str("<tr>"),
+                    b"tc" => html.push_str("<td>"),
+                    b"p" => {
+                        // Nunca descarta texto/imagem acumulada quando há <w:p> aninhado em textbox/drawing!
+                        flush_para(&mut para_buf, &mut html);
+                    }
+                    b"t" => in_text = true,
+                    b"br" => para_buf.push_str("<br/>"),
+                    b"blip" | b"imagedata" => {
+                        for attr in e.attributes().flatten() {
+                            let key = attr.key.as_ref();
+                            if key.ends_with(b"embed") || key.ends_with(b"id") {
+                                if let Ok(rid) = attr.unescape_value() {
+                                    if let Some(data_url) = media_map.get(rid.as_ref()) {
+                                        flush_para(&mut para_buf, &mut html);
+                                        html.push_str(&format!(
+                                            "<img src=\"{}\" alt=\"imagem\" class=\"docx-img\" />\n",
+                                            data_url
+                                        ));
+                                        img_count += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::Empty(e)) => {
+                let lname = e.local_name();
+                match lname.as_ref() {
+                    b"br" => para_buf.push_str("<br/>"),
+                    b"blip" | b"imagedata" => {
+                        for attr in e.attributes().flatten() {
+                            let key = attr.key.as_ref();
+                            if key.ends_with(b"embed") || key.ends_with(b"id") {
+                                if let Ok(rid) = attr.unescape_value() {
+                                    if let Some(data_url) = media_map.get(rid.as_ref()) {
+                                        flush_para(&mut para_buf, &mut html);
+                                        html.push_str(&format!(
+                                            "<img src=\"{}\" alt=\"imagem\" class=\"docx-img\" />\n",
+                                            data_url
+                                        ));
+                                        img_count += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::Text(e)) if in_text => {
+                if let Ok(t) = e.unescape() {
+                    para_buf.push_str(&escape_html(&t));
+                }
+            }
+            Ok(XmlEvent::End(e)) => {
+                let lname = e.local_name();
+                match lname.as_ref() {
+                    b"t" => in_text = false,
+                    b"p" => flush_para(&mut para_buf, &mut html),
+                    b"tc" => {
+                        flush_para(&mut para_buf, &mut html);
+                        html.push_str("</td>");
+                    }
+                    b"tr" => html.push_str("</tr>\n"),
+                    b"tbl" => html.push_str("</table>\n"),
+                    _ => {}
+                }
+            }
+            Ok(XmlEvent::Eof) => {
+                flush_para(&mut para_buf, &mut html);
+                break;
+            }
+            Err(e) => return Err(format!("Erro ao interpretar XML do DOCX: {}", e)),
+            _ => {}
+        }
+    }
+
+    Ok((html, img_count))
 }
 
 fn extract_docx_paragraphs(path: &Path) -> Result<Vec<String>, String> {
@@ -669,11 +960,7 @@ fn extract_docx_paragraphs(path: &Path) -> Result<Vec<String>, String> {
 
     loop {
         match reader.read_event() {
-            Ok(XmlEvent::Start(e)) => {
-                if e.local_name().as_ref() == b"t" {
-                    in_text = true;
-                }
-            }
+            Ok(XmlEvent::Start(e)) if e.local_name().as_ref() == b"t" => in_text = true,
             Ok(XmlEvent::Text(e)) if in_text => {
                 if let Ok(t) = e.unescape() {
                     current.push_str(&t);
@@ -771,9 +1058,7 @@ fn extract_pdf_text(path: &Path) -> Result<String, String> {
     if pages.is_empty() {
         return Ok(String::new());
     }
-    let text = doc
-        .extract_text(&pages)
-        .unwrap_or_else(|_| String::new());
+    let text = doc.extract_text(&pages).unwrap_or_default();
     Ok(text)
 }
 
@@ -838,12 +1123,15 @@ fn wrap_styled_html(title: &str, body_html: &str) -> String {
 <meta charset="UTF-8" />
 <title>{}</title>
 <style>
-  body {{ font-family: "Segoe UI", Inter, Arial, sans-serif; color: #111827; line-height: 1.6; max-width: 820px; margin: 36px auto; padding: 0 24px; }}
-  h1, h2, h3 {{ color: #0f172a; margin-top: 1.4em; }}
+  @page {{ size: A4; margin: 18mm; }}
+  body {{ font-family: "Segoe UI", Arial, sans-serif; color: #111827; font-size: 11pt; line-height: 1.5; margin: 0; padding: 0; }}
+  p {{ margin: 0 0 8pt 0; }}
+  h1, h2, h3 {{ color: #0f172a; margin-top: 14pt; }}
+  img.docx-img {{ display: block; max-width: 100%; height: auto; margin: 8pt auto; page-break-inside: avoid; }}
   pre, code {{ font-family: Consolas, monospace; background: #f1f5f9; border-radius: 4px; padding: 2px 6px; }}
-  pre {{ padding: 12px; overflow-x: auto; }}
-  table {{ border-collapse: collapse; width: 100%; margin: 16px 0; }}
-  th, td {{ border: 1px solid #cbd5e1; padding: 8px 10px; text-align: left; }}
+  pre {{ padding: 12px; white-space: pre-wrap; }}
+  table {{ border-collapse: collapse; width: 100%; margin: 10pt 0; page-break-inside: avoid; }}
+  th, td {{ border: 1px solid #94a3b8; padding: 6px 8px; text-align: left; vertical-align: top; }}
   .slide {{ border: 1px solid #e2e8f0; border-radius: 10px; padding: 20px; margin-bottom: 24px; page-break-inside: avoid; }}
   .slide-num {{ font-size: 11px; color: #2563eb; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 8px; }}
 </style>
@@ -878,22 +1166,22 @@ fn strip_html_tags(html: &str) -> String {
         .join("\n")
 }
 
+/// Renderiza HTML para PDF via Edge Headless em processo GUI seguro (CREATE_NO_WINDOW + pipes + perfil isolado + fallback --headless)
 fn render_html_to_pdf_via_edge(html_content: &str) -> Result<Vec<u8>, String> {
     let edge = detect_edge_headless().ok_or_else(|| {
-        "Nem LibreOffice nem Edge Headless foram encontrados para gerar PDF.".to_string()
+        let msg = "Nem LibreOffice nem Edge Headless foram encontrados para gerar PDF.".to_string();
+        logger::log_error("doc_engine::edge_pdf", &msg, None);
+        msg
     })?;
 
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp_dir = std::env::temp_dir().join(format!("cobalt_edge_pdf_{}", nonce));
-    fs::create_dir_all(&tmp_dir)
-        .map_err(|e| format!("Falha ao criar pasta temporária PDF: {}", e))?;
-
-    let profile_dir = tmp_dir.join("profile");
+    let tmp_dir = strip_windows_verbatim(&std::env::temp_dir()).join(format!("cobalt_pdf_{}", nonce));
+    let profile_dir = tmp_dir.join("prof");
     fs::create_dir_all(&profile_dir)
-        .map_err(|e| format!("Falha ao criar perfil isolado Edge: {}", e))?;
+        .map_err(|e| format!("Falha ao criar pasta temporária PDF: {}", e))?;
 
     let html_path = tmp_dir.join("source.html");
     let pdf_path = tmp_dir.join("output.pdf");
@@ -902,31 +1190,77 @@ fn render_html_to_pdf_via_edge(html_content: &str) -> Result<Vec<u8>, String> {
 
     let html_url = format!(
         "file:///{}",
-        html_path.to_string_lossy().replace('\\', "/")
+        html_path.to_string_lossy().replace('\\', "/").replace(' ', "%20")
     );
 
-    let status = Command::new(&edge)
-        .args([
-            "--headless=new",
+    let mut last_err_detail = String::new();
+
+    for headless_flag in ["--headless=new", "--headless"] {
+        let _ = fs::remove_file(&pdf_path);
+        let mut cmd = Command::new(&edge);
+        cmd.args([
+            headless_flag,
             "--disable-gpu",
             "--no-sandbox",
             "--no-first-run",
+            "--disable-extensions",
+            "--disable-background-networking",
             &format!("--user-data-dir={}", profile_dir.to_string_lossy()),
             "--no-pdf-header-footer",
             &format!("--print-to-pdf={}", pdf_path.to_string_lossy()),
             &html_url,
         ])
-        .status()
-        .map_err(|e| format!("Falha ao executar Edge Headless: {}", e))?;
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
-    let result = if status.success() && pdf_path.is_file() {
-        fs::read(&pdf_path).map_err(|e| format!("Falha ao ler PDF gerado: {}", e))
-    } else {
-        Err("Edge Headless não conseguiu gerar o PDF.".to_string())
-    };
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        match cmd.output() {
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if pdf_path.is_file() {
+                    if let Ok(bytes) = fs::read(&pdf_path) {
+                        if bytes.starts_with(b"%PDF") {
+                            logger::log_info(
+                                "doc_engine::edge_pdf",
+                                &format!("PDF gerado via Edge ({}) com sucesso.", headless_flag),
+                                Some(&format!("bytes={} | edge={}", bytes.len(), edge.display())),
+                            );
+                            let _ = fs::remove_dir_all(&tmp_dir);
+                            return Ok(bytes);
+                        }
+                    }
+                }
+                last_err_detail = format!(
+                    "flag={} | exit={:?} | edge={} | stderr={} | stdout={}",
+                    headless_flag,
+                    out.status.code(),
+                    edge.display(),
+                    if stderr.is_empty() { "(vazio)" } else { &stderr },
+                    if stdout.is_empty() { "(vazio)" } else { &stdout }
+                );
+                logger::log_warn(
+                    "doc_engine::edge_pdf",
+                    &format!("Tentativa Edge {} não gerou PDF.", headless_flag),
+                    Some(&last_err_detail),
+                );
+            }
+            Err(e) => {
+                last_err_detail = format!("flag={} | spawn_error={}", headless_flag, e);
+            }
+        }
+    }
 
     let _ = fs::remove_dir_all(&tmp_dir);
-    result
+    let user_msg = format!(
+        "Edge Headless não conseguiu gerar o PDF. Detalhe técnico registrado nos Logs ({}).",
+        last_err_detail.chars().take(180).collect::<String>()
+    );
+    logger::log_error("doc_engine::edge_pdf", "Falha definitiva no Edge Headless", Some(&last_err_detail));
+    Err(user_msg)
 }
 
 fn convert_via_libreoffice(
@@ -938,18 +1272,20 @@ fn convert_via_libreoffice(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let work_dir = std::env::temp_dir().join(format!("cobalt_lo_{}", nonce));
+    let work_dir = strip_windows_verbatim(&std::env::temp_dir()).join(format!("cobalt_lo_{}", nonce));
     let profile_dir = work_dir.join("profile");
     let out_dir = work_dir.join("out");
-    fs::create_dir_all(&profile_dir).and_then(|_| fs::create_dir_all(&out_dir))
+    fs::create_dir_all(&profile_dir)
+        .and_then(|_| fs::create_dir_all(&out_dir))
         .map_err(|e| format!("Falha ao preparar diretório temporário do LibreOffice: {}", e))?;
 
     let profile_url = format!(
         "file:///{}",
         profile_dir.to_string_lossy().replace('\\', "/")
     );
+    let clean_input = strip_windows_verbatim(input);
 
-    let src_ext = input
+    let src_ext = clean_input
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
@@ -968,80 +1304,174 @@ fn convert_via_libreoffice(
         .arg(target_fmt)
         .arg("--outdir")
         .arg(&out_dir)
-        .arg(input);
+        .arg(&clean_input)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Falha ao executar LibreOffice: {}", e))?;
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let output = cmd.output().map_err(|e| {
+        let msg = format!("Falha ao executar LibreOffice: {}", e);
+        logger::log_error("doc_engine::libreoffice", &msg, None);
+        msg
+    })?;
+
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
 
     let res = if output.status.success() {
         let produced = fs::read_dir(&out_dir)
             .ok()
             .and_then(|mut it| it.find_map(|e| e.ok().map(|x| x.path())))
             .ok_or_else(|| "LibreOffice concluiu sem gerar arquivo de saída.".to_string())?;
-        fs::read(&produced).map_err(|e| format!("Falha ao ler arquivo convertido: {}", e))
+        let bytes = fs::read(&produced)
+            .map_err(|e| format!("Falha ao ler arquivo convertido pelo LibreOffice: {}", e))?;
+        logger::log_info(
+            "doc_engine::libreoffice",
+            &format!("Conversão .{} -> .{} concluída via LibreOffice.", src_ext, target_fmt),
+            Some(&format!("bytes={} | arquivo={}", bytes.len(), clean_input.display())),
+        );
+        Ok(bytes)
     } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        Err(format!("LibreOffice retornou erro: {}", stderr.trim()))
+        let detail = format!("exit={:?} | stderr={} | stdout={}", output.status.code(), stderr, stdout);
+        logger::log_error(
+            "doc_engine::libreoffice",
+            &format!("LibreOffice falhou em .{} -> .{}", src_ext, target_fmt),
+            Some(&detail),
+        );
+        Err(format!("LibreOffice retornou erro: {}", stderr))
     };
 
     let _ = fs::remove_dir_all(&work_dir);
     res
 }
 
-fn convert_single_document(
-    canonical: &Path,
-    target_fmt: &str,
-) -> Result<Vec<u8>, String> {
-    let src_ext = canonical
+#[cfg(target_os = "windows")]
+fn convert_via_ms_word(input: &Path, target_fmt: &str) -> Result<Vec<u8>, String> {
+    let fmt_code = match target_fmt {
+        "pdf" => 17,  // wdFormatPDF
+        "docx" => 16, // wdFormatXMLDocument
+        _ => return Err("Formato não suportado pelo MS Word COM.".to_string()),
+    };
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_dir = strip_windows_verbatim(&std::env::temp_dir()).join(format!("cobalt_word_{}", nonce));
+    fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+    let out_file = tmp_dir.join(format!("out.{}", target_fmt));
+    let clean_in = strip_windows_verbatim(input);
+
+    let ps_script = format!(
+        "$ErrorActionPreference='Stop'; $w=New-Object -ComObject Word.Application; $w.Visible=$false; $w.DisplayAlerts=0; try {{ $d=$w.Documents.Open('{}', $false, $true); $d.SaveAs([ref]'{}', [ref]{}); $d.Close($false); }} finally {{ $w.Quit(); }}",
+        clean_in.to_string_lossy().replace('\'', "''"),
+        out_file.to_string_lossy().replace('\'', "''"),
+        fmt_code
+    );
+
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &ps_script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
+
+    let out = cmd.output().map_err(|e| format!("Falha ao acionar Word COM: {}", e))?;
+    let res = if out.status.success() && out_file.is_file() {
+        let bytes = fs::read(&out_file).map_err(|e| e.to_string())?;
+        logger::log_info(
+            "doc_engine::ms_word",
+            &format!("Conversão fiel para .{} concluída via Microsoft Word.", target_fmt),
+            Some(&format!("bytes={}", bytes.len())),
+        );
+        Ok(bytes)
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        logger::log_warn("doc_engine::ms_word", "Falha no Word COM", Some(&stderr));
+        Err(format!("Microsoft Word falhou: {}", stderr))
+    };
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+    res
+}
+
+fn convert_single_document(clean_path: &Path, target_fmt: &str) -> Result<Vec<u8>, String> {
+    let src_ext = clean_path
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
     let dst = target_fmt.trim().to_ascii_lowercase();
-    let title = canonical
+    let title = clean_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("Documento");
 
-    // 1. Se LibreOffice estiver instalado e envolver formatos Office (DOCX/PPTX/XLSX/ODT/RTF/PDF), usa LibreOffice (layout fiel!)
+    logger::log_info(
+        "doc_engine::convert",
+        &format!("Iniciando conversão .{} -> .{}", src_ext, dst),
+        Some(&format!("arquivo={}", clean_path.display())),
+    );
+
     let office_exts = ["docx", "doc", "pptx", "ppt", "xlsx", "xls", "odt", "ods", "odp", "rtf"];
+
+    // 1. Prioridade máxima: LibreOffice Headless (fidelidade completa de imagens, tabelas, fontes e páginas)
     if let Some(lo) = detect_libreoffice() {
         if office_exts.contains(&src_ext.as_str()) || office_exts.contains(&dst.as_str()) {
-            if let Ok(bytes) = convert_via_libreoffice(&lo, canonical, &dst) {
-                return Ok(bytes);
+            match convert_via_libreoffice(&lo, clean_path, &dst) {
+                Ok(bytes) => return Ok(bytes),
+                Err(e) => {
+                    logger::log_warn(
+                        "doc_engine::convert",
+                        "LibreOffice falhou; tentando motor alternativo.",
+                        Some(&e),
+                    );
+                }
             }
         }
     }
 
-    // 2. Pipeline 100% Nativo Rust (+ Windows Edge Headless para PDF)
+    // 2. Prioridade 2 (Windows): Microsoft Word COM (se MS Office estiver instalado)
+    #[cfg(target_os = "windows")]
+    if detect_ms_word().is_some()
+        && ((src_ext == "docx" || src_ext == "doc" || src_ext == "rtf") && dst == "pdf"
+            || (src_ext == "pdf" && dst == "docx"))
+    {
+        if let Ok(bytes) = convert_via_ms_word(clean_path, &dst) {
+            return Ok(bytes);
+        }
+    }
+
+    // 3. Motor Nativo Rust (OOXML rico com imagens + tabelas + Edge Headless corrigido)
     match (src_ext.as_str(), dst.as_str()) {
         ("md" | "markdown", "html") => {
-            let md = fs::read_to_string(canonical).map_err(|e| e.to_string())?;
+            let md = fs::read_to_string(clean_path).map_err(|e| e.to_string())?;
             let parser = MdParser::new_ext(&md, MdOptions::all());
             let mut body = String::new();
             md_html::push_html(&mut body, parser);
             Ok(wrap_styled_html(title, &body).into_bytes())
         }
         ("md" | "markdown", "txt") => {
-            let md = fs::read_to_string(canonical).map_err(|e| e.to_string())?;
+            let md = fs::read_to_string(clean_path).map_err(|e| e.to_string())?;
             Ok(md.into_bytes())
         }
         ("md" | "markdown", "pdf") => {
-            let md = fs::read_to_string(canonical).map_err(|e| e.to_string())?;
+            let md = fs::read_to_string(clean_path).map_err(|e| e.to_string())?;
             let parser = MdParser::new_ext(&md, MdOptions::all());
             let mut body = String::new();
             md_html::push_html(&mut body, parser);
-            let full_html = wrap_styled_html(title, &body);
-            render_html_to_pdf_via_edge(&full_html)
+            render_html_to_pdf_via_edge(&wrap_styled_html(title, &body))
         }
         ("md" | "markdown" | "txt", "docx") => {
-            let text = fs::read_to_string(canonical).map_err(|e| e.to_string())?;
+            let text = fs::read_to_string(clean_path).map_err(|e| e.to_string())?;
             let paras: Vec<String> = text.lines().map(|l| l.to_string()).collect();
             build_minimal_docx(&paras)
         }
         ("txt", "html") => {
-            let txt = fs::read_to_string(canonical).map_err(|e| e.to_string())?;
+            let txt = fs::read_to_string(clean_path).map_err(|e| e.to_string())?;
             let body = txt
                 .lines()
                 .map(|l| format!("<p>{}</p>", escape_html(l)))
@@ -1050,48 +1480,51 @@ fn convert_single_document(
             Ok(wrap_styled_html(title, &body).into_bytes())
         }
         ("txt", "pdf") => {
-            let txt = fs::read_to_string(canonical).map_err(|e| e.to_string())?;
+            let txt = fs::read_to_string(clean_path).map_err(|e| e.to_string())?;
             let body = format!("<pre>{}</pre>", escape_html(&txt));
             render_html_to_pdf_via_edge(&wrap_styled_html(title, &body))
         }
         ("html" | "htm", "txt" | "md") => {
-            let html = fs::read_to_string(canonical).map_err(|e| e.to_string())?;
+            let html = fs::read_to_string(clean_path).map_err(|e| e.to_string())?;
             Ok(strip_html_tags(&html).into_bytes())
         }
         ("html" | "htm", "docx") => {
-            let html = fs::read_to_string(canonical).map_err(|e| e.to_string())?;
+            let html = fs::read_to_string(clean_path).map_err(|e| e.to_string())?;
             let plain = strip_html_tags(&html);
             let paras: Vec<String> = plain.lines().map(|l| l.to_string()).collect();
             build_minimal_docx(&paras)
         }
         ("html" | "htm", "pdf") => {
-            let html = fs::read_to_string(canonical).map_err(|e| e.to_string())?;
+            let html = fs::read_to_string(clean_path).map_err(|e| e.to_string())?;
             render_html_to_pdf_via_edge(&html)
         }
         ("docx", "txt" | "md") => {
-            let paras = extract_docx_paragraphs(canonical)?;
+            let paras = extract_docx_paragraphs(clean_path)?;
             Ok(paras.join("\n\n").into_bytes())
         }
         ("docx", "html") => {
-            let paras = extract_docx_paragraphs(canonical)?;
-            let body = paras
-                .iter()
-                .map(|p| format!("<p>{}</p>", escape_html(p)))
-                .collect::<Vec<_>>()
-                .join("\n");
+            let (body, imgs) = extract_docx_rich_html(clean_path)?;
+            logger::log_info(
+                "doc_engine::docx_rich",
+                &format!("DOCX extraído para HTML com {} imagem(ns) embutida(s).", imgs),
+                None,
+            );
             Ok(wrap_styled_html(title, &body).into_bytes())
         }
         ("docx", "pdf") => {
-            let paras = extract_docx_paragraphs(canonical)?;
-            let body = paras
-                .iter()
-                .map(|p| format!("<p>{}</p>", escape_html(p)))
-                .collect::<Vec<_>>()
-                .join("\n");
+            let (body, imgs) = extract_docx_rich_html(clean_path)?;
+            logger::log_info(
+                "doc_engine::docx_rich",
+                &format!(
+                    "Convertendo DOCX -> PDF via extrator rico ({} imagem(ns)) + Edge Headless (sem LibreOffice).",
+                    imgs
+                ),
+                None,
+            );
             render_html_to_pdf_via_edge(&wrap_styled_html(title, &body))
         }
         ("pptx", "txt" | "md") => {
-            let slides = extract_pptx_slides(canonical)?;
+            let slides = extract_pptx_slides(clean_path)?;
             let mut out = String::new();
             for (n, lines) in slides {
                 out.push_str(&format!("## Slide {}\n{}\n\n", n, lines.join("\n")));
@@ -1099,7 +1532,7 @@ fn convert_single_document(
             Ok(out.into_bytes())
         }
         ("pptx", "html" | "pdf") => {
-            let slides = extract_pptx_slides(canonical)?;
+            let slides = extract_pptx_slides(clean_path)?;
             let mut body = String::new();
             for (n, lines) in slides {
                 let inner = lines
@@ -1120,11 +1553,11 @@ fn convert_single_document(
             }
         }
         ("pdf", "txt" | "md") => {
-            let txt = extract_pdf_text(canonical)?;
+            let txt = extract_pdf_text(clean_path)?;
             Ok(txt.into_bytes())
         }
         ("pdf", "html") => {
-            let txt = extract_pdf_text(canonical)?;
+            let txt = extract_pdf_text(clean_path)?;
             let body = txt
                 .lines()
                 .map(|l| format!("<p>{}</p>", escape_html(l)))
@@ -1133,21 +1566,23 @@ fn convert_single_document(
             Ok(wrap_styled_html(title, &body).into_bytes())
         }
         ("pdf", "docx") => {
-            let txt = extract_pdf_text(canonical)?;
-            let paras: Vec<String> = if txt.trim().is_empty() {
-                vec!["(PDF baseado em imagem sem camada de texto selecionável)".to_string()]
-            } else {
-                txt.lines()
-                    .map(|l| l.trim().to_string())
-                    .filter(|l| !l.is_empty())
-                    .collect()
-            };
-            build_minimal_docx(&paras)
+            // Política honesta de fidelidade: NÃO gerar DOCX em branco perdendo imagens/tabelas!
+            let msg = "Para converter PDF → DOCX preservando imagens, tabelas e layout completo, é necessário o motor gratuito LibreOffice (ou Microsoft Word). Clique no botão 'Instalar LibreOffice' no topo desta tela — ou escolha '.TXT' para extrair somente texto.".to_string();
+            logger::log_warn(
+                "doc_engine::pdf_to_docx",
+                "Conversão PDF -> DOCX bloqueada por ausência de motor de alta fidelidade (LibreOffice/Word).",
+                Some(&format!("arquivo={}", clean_path.display())),
+            );
+            Err(msg)
         }
-        _ => Err(format!(
-            "Conversão .{} → .{} requer LibreOffice instalado para fidelidade de layout (instale via 'winget install TheDocumentFoundation.LibreOffice').",
-            src_ext, dst
-        )),
+        _ => {
+            let msg = format!(
+                "Conversão .{} → .{} requer o motor gratuito LibreOffice instalado (clique em 'Instalar LibreOffice' no topo da aba).",
+                src_ext, dst
+            );
+            logger::log_warn("doc_engine::convert", &msg, None);
+            Err(msg)
+        }
     }
 }
 
@@ -1158,7 +1593,7 @@ pub fn run_convert_documents_batch(
     if req.input_paths.is_empty() {
         return Err("Nenhum documento na fila para converter.".to_string());
     }
-    let output_dir = validate_output_dir(&req.output_dir)?;
+    let output_dir = strip_windows_verbatim(&validate_output_dir(&req.output_dir)?);
     let total = req.input_paths.len();
     let mut items = Vec::with_capacity(total);
 
@@ -1204,9 +1639,10 @@ fn convert_doc_one(
     target_fmt: &str,
     overwrite: bool,
 ) -> FileProcessResult {
-    let canonical = match validate_doc_file(raw_path) {
+    let clean = match validate_doc_file(raw_path) {
         Ok(p) => p,
         Err(e) => {
+            logger::log_error("doc_engine::validate", &e, Some(raw_path));
             return FileProcessResult {
                 input_path: raw_path.to_string(),
                 output_path: None,
@@ -1217,16 +1653,16 @@ fn convert_doc_one(
                 sha256: None,
                 success: false,
                 error: Some(e),
-            }
+            };
         }
     };
 
-    let input_bytes = fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
-    let converted = match convert_single_document(&canonical, target_fmt) {
+    let input_bytes = fs::metadata(&clean).map(|m| m.len()).unwrap_or(0);
+    let converted = match convert_single_document(&clean, target_fmt) {
         Ok(b) => b,
         Err(e) => {
             return FileProcessResult {
-                input_path: canonical.to_string_lossy().to_string(),
+                input_path: clean.to_string_lossy().to_string(),
                 output_path: None,
                 input_bytes,
                 output_bytes: 0,
@@ -1235,22 +1671,21 @@ fn convert_doc_one(
                 sha256: None,
                 success: false,
                 error: Some(e),
-            }
+            };
         }
     };
 
-    let orig_stem = canonical
+    let orig_stem = clean
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("documento");
     let ext = target_fmt.trim().trim_start_matches('.').to_ascii_lowercase();
 
-    let out_path = match resolve_safe_output_path(output_dir, orig_stem, &ext, overwrite, &canonical)
-    {
+    let out_path = match resolve_safe_output_path(output_dir, orig_stem, &ext, overwrite, &clean) {
         Ok(p) => p,
         Err(e) => {
             return FileProcessResult {
-                input_path: canonical.to_string_lossy().to_string(),
+                input_path: clean.to_string_lossy().to_string(),
                 output_path: None,
                 input_bytes,
                 output_bytes: 0,
@@ -1259,7 +1694,7 @@ fn convert_doc_one(
                 sha256: None,
                 success: false,
                 error: Some(e),
-            }
+            };
         }
     };
 
@@ -1267,8 +1702,9 @@ fn convert_doc_one(
     let out_len = converted.len() as u64;
 
     if let Err(e) = atomic_write_bytes(&out_path, &converted) {
+        logger::log_error("doc_engine::write", &e, Some(&out_path.display().to_string()));
         return FileProcessResult {
-            input_path: canonical.to_string_lossy().to_string(),
+            input_path: clean.to_string_lossy().to_string(),
             output_path: None,
             input_bytes,
             output_bytes: 0,
@@ -1281,7 +1717,7 @@ fn convert_doc_one(
     }
 
     FileProcessResult {
-        input_path: canonical.to_string_lossy().to_string(),
+        input_path: clean.to_string_lossy().to_string(),
         output_path: Some(out_path.to_string_lossy().to_string()),
         input_bytes,
         output_bytes: out_len,
@@ -1299,7 +1735,7 @@ mod tests {
 
     #[test]
     fn native_docx_md_html_and_pdf_tools_end_to_end() {
-        let tmp = std::env::temp_dir().join("cobalt_studio_doc_tests");
+        let tmp = std::env::temp_dir().join("cobalt_studio_doc_tests_v3");
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 
@@ -1315,23 +1751,17 @@ mod tests {
         let docx_path = tmp.join("relatorio.docx");
         fs::write(&docx_path, &docx_bytes).unwrap();
 
-        // 2) DOCX -> TXT (valida leitura OOXML nativa em Rust)
+        // 2) DOCX -> TXT & DOCX -> PDF (via Edge Headless sem janela)
         let txt_bytes = convert_single_document(&docx_path, "txt").expect("docx -> txt");
         let txt_str = String::from_utf8(txt_bytes).unwrap();
         assert!(txt_str.contains("Cobalt Studio"));
 
-        // 2.5) DOCX -> PDF (Edge Headless com perfil isolado ou LibreOffice) + PDF -> DOCX
         if detect_edge_headless().is_some() || detect_libreoffice().is_some() {
             let pdf_bytes = convert_single_document(&docx_path, "pdf").expect("docx -> pdf");
             assert!(pdf_bytes.starts_with(b"%PDF"));
-            let gen_pdf_path = tmp.join("relatorio_gerado.pdf");
-            fs::write(&gen_pdf_path, &pdf_bytes).unwrap();
-            let roundtrip_docx =
-                convert_single_document(&gen_pdf_path, "docx").expect("pdf -> docx");
-            assert!(roundtrip_docx.starts_with(b"PK")); // ZIP/OOXML válido
         }
 
-        // 3) Imagens -> PDF + Merge PDFs + Split PDF (100% lopdf nativo)
+        // 3) Imagens -> PDF + Merge PDFs + Split PDF
         let img1 = Path::new("..\\assets\\cobalt-logo.jpg");
         let img2 = Path::new("..\\src\\assets\\cobalt-logo.png");
         let pdf1_res = run_images_to_pdf(ImagesToPdfRequest {
@@ -1361,7 +1791,7 @@ mod tests {
             overwrite_existing: true,
         })
         .expect("merge_pdfs");
-        assert_eq!(merged.width, 2); // 2 páginas unidas!
+        assert_eq!(merged.width, 2);
 
         let split_report = run_split_pdf(SplitPdfRequest {
             input_path: merged.output_path.unwrap(),
@@ -1373,5 +1803,26 @@ mod tests {
         assert_eq!(split_report.succeeded, 2);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    #[ignore = "Testa conversão real no arquivo 5º ANO da pasta Downloads do usuário"]
+    fn test_real_user_docx_with_10_images_to_pdf() {
+        let user_profile = std::env::var("USERPROFILE").unwrap();
+        let docx = PathBuf::from(user_profile)
+            .join("Downloads")
+            .join("5º ANO - AVALIAÇÃO DIAGNÓSTICA MATEMÁTICA (Inicial - Sondagem).docx");
+        if !docx.is_file() {
+            println!("Arquivo de teste não encontrado em Downloads, pulando.");
+            return;
+        }
+        let (rich_html, img_count) = extract_docx_rich_html(&docx).expect("rich html");
+        println!("[REAL DOCX TEST] Imagens embutidas extraídas: {}, HTML len: {}", img_count, rich_html.len());
+        assert!(img_count >= 5, "Deve extrair as imagens embutidas do DOCX!");
+
+        let pdf_bytes = convert_single_document(&docx, "pdf").expect("DOCX real -> PDF deve funcionar!");
+        println!("[REAL DOCX TEST] PDF gerado com sucesso: {} bytes", pdf_bytes.len());
+        assert!(pdf_bytes.starts_with(b"%PDF"));
+        assert!(pdf_bytes.len() > 200_000, "PDF deve conter as imagens embutidas (>200KB)!");
     }
 }

@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Combine,
+  Download,
   FileImage,
   FilePlus2,
   FileText,
   FolderOpen,
-  Info,
   Loader2,
   Play,
+  RefreshCw,
   Scissors,
+  Terminal,
   Trash2,
   X,
 } from "lucide-react";
@@ -20,6 +23,7 @@ import {
   getDocumentEngines,
   imagesToPdf,
   inspectDocuments,
+  installLibreOfficeEngine,
   mergePdfs,
   openOutputFolder,
   pickDocumentFiles,
@@ -47,6 +51,7 @@ interface DocumentConverterViewProps {
   onRemoveDoc: (path: string) => void;
   onClearDocs: () => void;
   onAddImages: () => void;
+  onOpenLogs: () => void;
 }
 
 type DocSubTab = "convert" | "pdf-tools";
@@ -70,9 +75,11 @@ export function DocumentConverterView({
   onRemoveDoc,
   onClearDocs,
   onAddImages,
+  onOpenLogs,
 }: DocumentConverterViewProps) {
   const [subTab, setSubTab] = useState<DocSubTab>("convert");
   const [engines, setEngines] = useState<DocEnginesStatus | null>(null);
+  const [installHint, setInstallHint] = useState<string | null>(null);
   const [targetFormat, setTargetFormat] = useState<
     "pdf" | "docx" | "html" | "txt" | "md"
   >("pdf");
@@ -282,46 +289,96 @@ export function DocumentConverterView({
       </div>
 
       {/* Motores Locais Status Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#232B3E] bg-[#111520] px-4 py-2.5 text-[11px]">
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="inline-flex items-center gap-1.5 text-[#34D399]">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            Rust PDF / OOXML Nativo
-          </span>
-          <span
-            className={`inline-flex items-center gap-1.5 ${
-              engines?.edgeHeadlessAvailable
-                ? "text-[#34D399]"
-                : "text-[#94A3B8]"
-            }`}
-          >
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            Edge Headless PDF{" "}
-            {engines?.edgeHeadlessAvailable ? "(Ativo)" : "(Não detectado)"}
-          </span>
-          <span
-            className={`inline-flex items-center gap-1.5 ${
-              engines?.libreofficeAvailable
-                ? "text-[#34D399]"
-                : "text-[#F59E0B]"
-            }`}
-          >
-            <Info className="h-3.5 w-3.5" />
-            LibreOffice{" "}
-            {engines?.libreofficeAvailable
-              ? "(Ativo — Layout Office 100%)"
-              : "(Opcional p/ PPTX/XLSX complexos)"}
-          </span>
+      <div className="space-y-2 rounded-xl border border-[#232B3E] bg-[#111520] px-4 py-3 text-[11px]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 text-[#34D399]">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Rust PDF / OOXML (Imagens+Tabelas)
+            </span>
+            <span
+              className={`inline-flex items-center gap-1.5 ${
+                engines?.edgeHeadlessAvailable
+                  ? "text-[#34D399]"
+                  : "text-[#94A3B8]"
+              }`}
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Edge Headless PDF{" "}
+              {engines?.edgeHeadlessAvailable ? "(Ativo)" : "(Indisponível)"}
+            </span>
+            <span
+              className={`inline-flex items-center gap-1.5 ${
+                engines?.highFidelityPdfToDocx
+                  ? "text-[#34D399]"
+                  : "text-[#F59E0B]"
+              }`}
+            >
+              {engines?.highFidelityPdfToDocx ? (
+                <CheckCircle2 className="h-3.5 w-3.5" />
+              ) : (
+                <AlertTriangle className="h-3.5 w-3.5" />
+              )}
+              {engines?.libreofficeAvailable
+                ? "LibreOffice (Alta Fidelidade PDF ↔ DOCX)"
+                : engines?.msWordAvailable
+                ? "Microsoft Word (Alta Fidelidade PDF ↔ DOCX)"
+                : "LibreOffice não instalado (necessário p/ PDF → DOCX com imagens)"}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {!engines?.libreofficeAvailable && (
+              <button
+                onClick={async () => {
+                  try {
+                    const msg = await installLibreOfficeEngine();
+                    setInstallHint(msg);
+                  } catch (e) {
+                    setErrorMsg(String(e));
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#3B82F6]"
+              >
+                <Download className="h-3 w-3" />
+                <span>Instalar LibreOffice (Gratuito)</span>
+              </button>
+            )}
+            <button
+              onClick={refreshEngines}
+              title="Reverificar motores instalados"
+              className="inline-flex items-center gap-1 rounded-lg border border-[#232B3E] bg-[#090B10] px-2 py-1 text-[11px] text-[#94A3B8] hover:border-[#2563EB] hover:text-white"
+            >
+              <RefreshCw className="h-3 w-3" />
+              <span>Reverificar</span>
+            </button>
+            <button
+              onClick={onOpenLogs}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#232B3E] bg-[#090B10] px-2 py-1 text-[11px] text-[#60A5FA] hover:border-[#2563EB]"
+            >
+              <Terminal className="h-3 w-3" />
+              <span>Ver Logs</span>
+            </button>
+          </div>
         </div>
-        {!engines?.libreofficeAvailable && (
-          <span className="font-mono-tech text-[10px] text-[#64748B]">
-            Dica: winget install TheDocumentFoundation.LibreOffice
-          </span>
+        {installHint && (
+          <p className="text-[11px] text-[#60A5FA]">{installHint}</p>
         )}
       </div>
 
       {report && (
-        <BatchReportBanner report={report} onDismiss={() => setReport(null)} />
+        <div className="space-y-2">
+          <BatchReportBanner report={report} onDismiss={() => setReport(null)} />
+          {report.failed > 0 && (
+            <button
+              onClick={onOpenLogs}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-3 py-1.5 text-xs font-medium text-[#FCA5A5] hover:bg-[#EF4444]/20"
+            >
+              <Terminal className="h-3.5 w-3.5" />
+              <span>Abrir Logs Detalhados e Exportar Diagnóstico</span>
+            </button>
+          )}
+        </div>
       )}
 
       {singleResult && singleResult.success && singleResult.outputPath && (

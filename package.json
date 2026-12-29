@@ -1,7 +1,7 @@
 {
   "name": "cobalt-studio",
   "private": true,
-  "version": "0.2.5-beta.2",
+  "version": "0.2.5-beta.3",
   "description": "Cobalt Studio — Conversor local seguro e padronizador de imagens de produtos com motor Rust.",
   "type": "module",
   "scripts": {

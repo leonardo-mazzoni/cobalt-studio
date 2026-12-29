@@ -1,6 +1,6 @@
 [package]
 name = "cobalt-studio"
-version = "0.2.5-beta.2"
+version = "0.2.5-beta.3"
 description = "Cobalt Studio — Conversor universal offline e padronizador de fotos de produtos em Rust"
 authors = ["Cobalt Studio"]
 edition = "2021"
@@ -34,6 +34,7 @@ lopdf = "0.34"
 pulldown-cmark = "0.12"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 quick-xml = "0.37"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 semver = "1"
 url = "2"
 

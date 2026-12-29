@@ -1,3 +1,4 @@
+use crate::logger;
 use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -156,12 +157,22 @@ pub async fn check_update_by_channel(
         .build()
         .map_err(|e| format!("Falha ao construir updater assinado: {}", e))?;
 
-    let maybe_update = updater
-        .check()
-        .await
-        .map_err(|e| format!("Falha ao verificar atualização: {}", e))?;
+    let maybe_update = updater.check().await.map_err(|e| {
+        let msg = format!("Falha ao verificar atualização: {}", e);
+        logger::log_error(
+            "updater::check_channel",
+            &msg,
+            Some(&format!("canal={} | current=v{}", norm_channel, current_ver)),
+        );
+        msg
+    })?;
 
     if let Some(update) = maybe_update {
+        logger::log_info(
+            "updater::check_channel",
+            &format!("Atualização v{} encontrada no canal {}.", update.version, norm_channel),
+            None,
+        );
         let target_ver_str = update.version.clone();
         let is_downgrade = semver::Version::parse(&target_ver_str)
             .map(|tv| tv < current_ver)
