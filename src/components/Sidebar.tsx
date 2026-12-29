@@ -1,6 +1,7 @@
 import {
   ArrowLeftRight,
   Cpu,
+  FileText,
   LayoutGrid,
   ShieldCheck,
   Sparkles,
@@ -47,9 +48,16 @@ export function Sidebar({
     {
       id: "ai-studio",
       label: "Estúdio IA",
-      subtitle: "Remover Fundo • Upscale 2×",
+      subtitle: "Fundo • Borracha • 2×",
       icon: Sparkles,
       badge: "GPU",
+    },
+    {
+      id: "documents",
+      label: "Documentos & PDF",
+      subtitle: "PDF • DOCX • PPTX • MD",
+      icon: FileText,
+      badge: "Beta",
     },
     {
       id: "security",

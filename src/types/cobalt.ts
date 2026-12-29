@@ -1,4 +1,64 @@
-export type ActiveTab = "converter" | "standardizer" | "ai-studio" | "security";
+export type ActiveTab = "converter" | "standardizer" | "ai-studio" | "documents" | "security";
+
+export interface DocEnginesStatus {
+  rustNativePdf: boolean;
+  edgeHeadlessAvailable: boolean;
+  edgePath: string | null;
+  libreofficeAvailable: boolean;
+  libreofficePath: string | null;
+  pandocAvailable: boolean;
+  pandocPath: string | null;
+}
+
+export interface DocInfo {
+  path: string;
+  fileName: string;
+  format: string;
+  sizeBytes: number;
+  pageCount: number | null;
+  sha256Short: string;
+}
+
+export interface DocConvertBatchRequest {
+  inputPaths: string[];
+  outputDir: string;
+  targetFormat: "pdf" | "docx" | "html" | "txt" | "md";
+  overwriteExisting: boolean;
+}
+
+export interface ImagesToPdfRequest {
+  inputPaths: string[];
+  outputDir: string;
+  outputName: string;
+  pageMode: "a4" | "fit";
+  overwriteExisting: boolean;
+}
+
+export interface MergePdfsRequest {
+  inputPaths: string[];
+  outputDir: string;
+  outputName: string;
+  overwriteExisting: boolean;
+}
+
+export interface SplitPdfRequest {
+  inputPath: string;
+  outputDir: string;
+  pageRanges: string;
+  overwriteExisting: boolean;
+}
+
+export interface SaveInpaintRequest {
+  path: string;
+  maskPngBase64: string;
+  outputDir: string;
+  options: {
+    preferGpu: boolean;
+    outputFormat: "png" | "webp" | "jpg";
+    quality: number;
+    overwriteExisting: boolean;
+  };
+}
 
 export interface ModelStatus {
   id: string;

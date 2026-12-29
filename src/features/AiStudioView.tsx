@@ -4,11 +4,13 @@ import {
   CheckCircle2,
   Cpu,
   Download,
+  Eraser,
   FolderOpen,
   HardDrive,
   Layers,
   Loader2,
   Play,
+  Save,
   Scissors,
   ShieldCheck,
   Sparkles,
@@ -19,16 +21,20 @@ import {
 import { BatchReportBanner } from "../components/BatchReportBanner";
 import { BeforeAfterSlider } from "../components/BeforeAfterSlider";
 import { DropQueuePanel } from "../components/DropQueuePanel";
+import { MaskPainterCanvas } from "../components/MaskPainterCanvas";
 import {
   deleteAiModel,
   downloadAiModel,
   getAiStatus,
   listAiModels,
+  openOutputFolder,
   pickOutputFolder,
+  previewAiInpaint,
   previewAiRemoveBg,
   previewAiUpscale,
   runAiRemoveBgBatch,
   runAiUpscaleBatch,
+  saveAiInpaint,
   unloadAiModel,
 } from "../lib/tauriApi";
 import {
@@ -57,7 +63,7 @@ interface AiStudioViewProps {
   onClearAll: () => void;
 }
 
-type AiSubTab = "remove-bg" | "upscale" | "models";
+type AiSubTab = "remove-bg" | "inpaint" | "upscale" | "models";
 
 export function AiStudioView({
   files,
@@ -103,6 +109,17 @@ export function AiStudioView({
     "png"
   );
   const [upQuality, setUpQuality] = useState(94);
+
+  // Inpaint (Borracha Mágica) states
+  const [brushSize, setBrushSize] = useState(36);
+  const [maskBase64, setMaskBase64] = useState<string | null>(null);
+  const [inpaintPreview, setInpaintPreview] = useState<AiPreviewResult | null>(
+    null
+  );
+  const [inpaintFormat, setInpaintFormat] = useState<"png" | "webp" | "jpg">(
+    "png"
+  );
+  const [inpaintSavedPath, setInpaintSavedPath] = useState<string | null>(null);
 
   // Runtime states
   const [bgPreview, setBgPreview] = useState<AiPreviewResult | null>(null);
@@ -154,6 +171,14 @@ export function AiStudioView({
   const upscaleModel = useMemo(
     () => models.find((m) => m.id === "swin2sr-x2"),
     [models]
+  );
+  const lamaModel = useMemo(
+    () => models.find((m) => m.id === "lama-inpaint"),
+    [models]
+  );
+  const activeFileInfo = useMemo(
+    () => files.find((f) => f.path === activeFilePath) ?? null,
+    [files, activeFilePath]
   );
 
   const handleDownloadModel = async (modelId: string) => {
@@ -330,6 +355,64 @@ export function AiStudioView({
     }
   };
 
+  const handleRunInpaintPreview = async () => {
+    if (!activeFilePath) {
+      setErrorMsg("Selecione uma imagem na fila.");
+      return;
+    }
+    if (!maskBase64) {
+      setErrorMsg("Pinte com o pincel sobre o objeto/marca que deseja apagar.");
+      return;
+    }
+    setErrorMsg(null);
+    setInpaintSavedPath(null);
+    setIsInferring(true);
+    try {
+      const res = await previewAiInpaint(activeFilePath, maskBase64, preferGpu);
+      setInpaintPreview(res);
+      await refreshModelsAndStatus();
+    } catch (err) {
+      setErrorMsg(String(err));
+    } finally {
+      setIsInferring(false);
+    }
+  };
+
+  const handleSaveInpaint = async () => {
+    if (!activeFilePath || !maskBase64) {
+      setErrorMsg("Pinte a área desejada antes de salvar.");
+      return;
+    }
+    let dir = outputDir;
+    if (!dir) {
+      const picked = await pickOutputFolder();
+      if (!picked) return;
+      dir = picked;
+      onSetOutputDir(picked);
+    }
+    setErrorMsg(null);
+    setIsInferring(true);
+    try {
+      const res = await saveAiInpaint({
+        path: activeFilePath,
+        maskPngBase64: maskBase64,
+        outputDir: dir,
+        options: {
+          preferGpu,
+          outputFormat: inpaintFormat,
+          quality: 94,
+          overwriteExisting: false,
+        },
+      });
+      if (res.outputPath) setInpaintSavedPath(res.outputPath);
+      await refreshModelsAndStatus();
+    } catch (err) {
+      setErrorMsg(String(err));
+    } finally {
+      setIsInferring(false);
+    }
+  };
+
   const batchPct =
     progress && progress.total > 0
       ? Math.round((progress.completed / progress.total) * 100)
@@ -354,6 +437,7 @@ export function AiStudioView({
             {(
               [
                 ["remove-bg", "Remover Fundo", Scissors],
+                ["inpaint", "Borracha Mágica", Eraser],
                 ["upscale", "Upscaler 2×", Sparkles],
                 ["models", "Modelos & VRAM", HardDrive],
               ] as const
@@ -770,6 +854,191 @@ export function AiStudioView({
                     </span>
                   </>
                 )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SUB-TAB 1.5: BORRACHA MÁGICA (LAMA INPAINTING) */}
+      {subTab === "inpaint" && (
+        <div className="grid min-h-0 flex-1 grid-cols-12 gap-4">
+          <div className="col-span-3 min-h-0">
+            <DropQueuePanel
+              files={files}
+              selectedPath={activeFilePath}
+              isLoadingFiles={isLoadingFiles}
+              isDragging={isDragging}
+              onAddFiles={onAddFiles}
+              onSelectFile={(p) => {
+                onSelectFile(p);
+                setInpaintPreview(null);
+              }}
+              onRemoveFile={onRemoveFile}
+              onClearAll={onClearAll}
+              compact
+            />
+          </div>
+
+          {/* Palco: Pintura de Máscara ou Comparador Antes/Depois */}
+          <div className="col-span-5 flex min-h-0 flex-col overflow-hidden rounded-2xl border border-[#232B3E] bg-[#111520]">
+            {inpaintPreview ? (
+              <>
+                <div className="flex items-center justify-between border-b border-[#232B3E] px-4 py-2">
+                  <span className="text-xs font-medium text-[#06B6D4]">
+                    Resultado LaMa ({inpaintPreview.providerUsed} •{" "}
+                    {inpaintPreview.inferenceMs} ms)
+                  </span>
+                  <button
+                    onClick={() => setInpaintPreview(null)}
+                    className="rounded-lg border border-[#232B3E] bg-[#090B10] px-2.5 py-1 text-[11px] text-[#CBD5E1] hover:border-[#2563EB]"
+                  >
+                    Voltar ao Pincel
+                  </button>
+                </div>
+                <div className="flex-1 p-3">
+                  <BeforeAfterSlider
+                    beforeUrl={inpaintPreview.beforeDataUrl}
+                    afterUrl={inpaintPreview.afterDataUrl}
+                    inspectBg="checker"
+                    afterLabel="Objeto Apagado (LaMa)"
+                  />
+                </div>
+              </>
+            ) : activeFileInfo ? (
+              <MaskPainterCanvas
+                imageDataUrl={activeFileInfo.thumbnailDataUrl}
+                imageWidth={activeFileInfo.width}
+                imageHeight={activeFileInfo.height}
+                brushSize={brushSize}
+                onBrushSizeChange={setBrushSize}
+                onMaskChange={setMaskBase64}
+              />
+            ) : (
+              <div className="checkerboard-dark flex h-full flex-col items-center justify-center p-6 text-center">
+                <Eraser className="mb-3 h-8 w-8 text-[#06B6D4]" />
+                <p className="text-sm font-medium text-white">
+                  Borracha Mágica Local (LaMa ONNX)
+                </p>
+                <p className="mt-1 max-w-xs text-xs text-[#94A3B8]">
+                  Adicione uma imagem na fila, pinte sobre fios, marcas ou
+                  etiquetas e a IA reconstrói a textura mantendo 100% da
+                  resolução original.
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* Controles da Borracha */}
+          <div className="col-span-4 flex min-h-0 flex-col rounded-2xl border border-[#232B3E] bg-[#111520] p-4">
+            <div className="flex-1 space-y-4 overflow-y-auto">
+              <div className="rounded-xl border border-[#232B3E] bg-[#090B10] p-3.5">
+                <p className="text-xs font-semibold text-white">
+                  LaMa Large Mask Inpainting
+                </p>
+                <p className="mt-1 text-[11px] text-[#94A3B8]">
+                  Licença Apache 2.0 • 198 MB • Recorte inteligente ao redor da
+                  área pintada + borda suavizada para preservar a nitidez
+                  original.
+                </p>
+                {lamaModel && !lamaModel.installed && (
+                  <button
+                    onClick={() => handleDownloadModel("lama-inpaint")}
+                    className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#2563EB] px-3 py-2 text-xs font-medium text-white hover:bg-[#3B82F6]"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>
+                      {downloads["lama-inpaint"] &&
+                      downloads["lama-inpaint"].stage !== "done"
+                        ? `Baixando (${downloads["lama-inpaint"].percent}%)...`
+                        : "Baixar LaMa (198 MB)"}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] text-[#94A3B8]">
+                  Formato de saída
+                </label>
+                <select
+                  value={inpaintFormat}
+                  onChange={(e) =>
+                    setInpaintFormat(
+                      e.target.value as "png" | "webp" | "jpg"
+                    )
+                  }
+                  className="font-mono-tech w-full rounded-lg border border-[#232B3E] bg-[#090B10] px-2.5 py-1.5 text-xs text-white"
+                >
+                  <option value="png">PNG</option>
+                  <option value="webp">WEBP</option>
+                  <option value="jpg">JPG</option>
+                </select>
+              </div>
+
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  readOnly
+                  value={outputDir}
+                  placeholder="Pasta de destino..."
+                  className="font-mono-tech min-w-0 flex-1 rounded-lg border border-[#232B3E] bg-[#090B10] px-2.5 py-1.5 text-[11px] text-[#CBD5E1]"
+                />
+                <button
+                  onClick={async () => {
+                    const dir = await pickOutputFolder();
+                    if (dir) onSetOutputDir(dir);
+                  }}
+                  className="rounded-lg border border-[#232B3E] bg-[#181E2E] px-2.5 py-1.5 text-[#60A5FA]"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              {inpaintSavedPath && (
+                <div className="rounded-xl border border-[#10B981]/40 bg-[#10B981]/10 p-3 text-xs text-[#34D399]">
+                  <p className="font-medium">Imagem limpa salva com sucesso!</p>
+                  <button
+                    onClick={() => openOutputFolder(outputDir)}
+                    className="mt-2 inline-flex items-center gap-1 rounded-lg bg-[#2563EB] px-2.5 py-1 text-[11px] text-white"
+                  >
+                    <FolderOpen className="h-3 w-3" />
+                    <span>Abrir Pasta</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2 border-t border-[#232B3E] pt-3">
+              <button
+                onClick={handleRunInpaintPreview}
+                disabled={
+                  isInferring ||
+                  !activeFilePath ||
+                  !maskBase64 ||
+                  !lamaModel?.installed
+                }
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#06B6D4]/50 bg-[#06B6D4]/15 px-3 py-2 text-xs font-semibold text-[#67E8F9] hover:bg-[#06B6D4]/25 disabled:opacity-40"
+              >
+                {isInferring ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Eraser className="h-3.5 w-3.5" />
+                )}
+                <span>Apagar Área Pintada (Preview)</span>
+              </button>
+              <button
+                onClick={handleSaveInpaint}
+                disabled={
+                  isInferring ||
+                  !activeFilePath ||
+                  !maskBase64 ||
+                  !lamaModel?.installed
+                }
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#2563EB] px-3 py-2.5 text-xs font-semibold text-white hover:bg-[#3B82F6] disabled:opacity-40"
+              >
+                <Save className="h-3.5 w-3.5" />
+                <span>Salvar Imagem Limpa</span>
               </button>
             </div>
           </div>

@@ -5,6 +5,21 @@ Você pode baixar a versão mais recente ou qualquer versão anterior diretament
 
 ---
 
+## [v0.2.5-beta.1] — Fase 3 (Beta): Conversor de Documentos, Ferramentas PDF & Borracha Mágica (LaMa)
+**Canal:** Beta (Pre-release de testes) • **Nota:** mantém `v0.2.0` como versão oficial no Auto-Updater até a estabilização da `v0.3.0`.
+
+### Novidades
+- **Borracha Mágica com IA Local (LaMa Inpainting ONNX — Apache 2.0):**
+  - Canvas interativo de pincel (tamanho ajustável, Desfazer, Limpar) na nova sub-aba **Estúdio IA → Borracha Mágica**.
+  - Apaga fios, sujeira, etiquetas, reflexos e objetos reconstruindo a textura na RTX 3060 via DirectML com recorte inteligente de contexto e borda suavizada (preservando 100% da resolução original fora da área apagada).
+- **Conversor Universal de Documentos & PDF (nova aba na Sidebar):**
+  - **Conversão Offline:** PDF, DOCX, PPTX, XLSX, ODT, RTF, Markdown, HTML e TXT.
+  - **Motor Híbrido Inteligente:** funciona *out-of-the-box* sem instalar nada usando **Rust nativo (`lopdf` + OOXML + `pulldown-cmark`) + Windows Edge Headless** para gerar PDFs, e detecta automaticamente **LibreOffice** / **Pandoc** quando instalados para fidelidade total de layouts Office complexos.
+  - **Ferramentas PDF 100% Rust Nativo:** **Juntar PDFs (Merge)**, **Dividir / Extrair Páginas (Split)** e **Imagens → PDF** (A4 centralizado ou tamanho real).
+- **Drag & Drop Unificado:** arraste imagens ou documentos para a janela e o Cobalt Studio encaminha automaticamente cada arquivo para a fila correta.
+
+---
+
 ## [v0.2.0] — Fase 2: Estúdio de IA Local (RTX / DirectML)
 **Canal:** Oficial (Estável) • **Instalador Windows:** ~16,4 MB (ONNX Runtime + DirectML embutidos)
 

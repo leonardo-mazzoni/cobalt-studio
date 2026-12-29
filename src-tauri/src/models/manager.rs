@@ -75,6 +75,19 @@ pub const MODEL_CATALOG: &[ModelSpec] = &[
         sha256: "6dde3fe2440543ccae7c40d175609f83c18aeaa3d8456745c4329ef97ae744bd",
         recommended: true,
     },
+    ModelSpec {
+        id: "lama-inpaint",
+        name: "LaMa Borracha Mágica (FP32)",
+        category: "inpaint",
+        description: "Apaga fios, sujeira, etiquetas, reflexos e objetos indesejados pintando sobre a foto e reconstruindo a textura localmente.",
+        license: "Apache 2.0 (Uso Comercial Livre)",
+        vram_estimate: "~1.5 GB VRAM",
+        approx_mb: 198,
+        file_name: "lama_fp32.onnx",
+        download_url: "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx",
+        sha256: "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6",
+        recommended: true,
+    },
 ];
 
 #[derive(Debug, Clone, Serialize)]

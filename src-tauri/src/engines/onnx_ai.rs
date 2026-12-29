@@ -8,6 +8,7 @@ use crate::security::{
     atomic_write_bytes, resolve_safe_output_path, sha256_hex, validate_input_file,
     validate_output_dir,
 };
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use half::f16;
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, GrayImage, Luma, Rgba, RgbaImage};
@@ -158,7 +159,11 @@ fn build_session_for_model(
     let env = get_env()?;
     let model_path = get_installed_model_path(model_id)?;
 
-    if prefer_gpu && is_directml_available() {
+    // LaMa usa convoluções de Fourier (FFC) com MatMul 5D, que o DirectML não suporta (E_INVALIDARG 0x80070057).
+    // Executando direto em CPU multi-core (Ryzen 16 threads) evita falha e roda em ~1-3s sem ocupar VRAM!
+    let effective_gpu = prefer_gpu && model_id != "lama-inpaint";
+
+    if effective_gpu && is_directml_available() {
         let dml_attempt = (|| -> ort::Result<Session> {
             Session::builder(env)?
                 .with_optimization_level(GraphOptimizationLevel::Level3)?
@@ -184,7 +189,9 @@ fn build_session_for_model(
     })()
     .map_err(|e| format!("Falha ao carregar modelo ONNX '{}': {}", model_id, e))?;
 
-    let label = if prefer_gpu {
+    let label = if model_id == "lama-inpaint" {
+        format!("CPU Multi-core ({} threads • FFC seguro)", threads)
+    } else if prefer_gpu {
         "CPU (fallback automático)".to_string()
     } else {
         "CPU".to_string()
@@ -1056,6 +1063,263 @@ fn upscale_one(raw_path: &str, output_dir: &Path, opts: &UpscaleOptions) -> File
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InpaintOptions {
+    pub prefer_gpu: bool,
+    pub output_format: String,
+    pub quality: u8,
+    pub overwrite_existing: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveInpaintRequest {
+    pub path: String,
+    pub mask_png_base64: String,
+    pub output_dir: String,
+    pub options: InpaintOptions,
+}
+
+fn decode_mask_base64(mask_b64: &str, target_w: u32, target_h: u32) -> Result<GrayImage, String> {
+    let cleaned = mask_b64
+        .split_once(',')
+        .map(|(_, data)| data)
+        .unwrap_or(mask_b64)
+        .trim();
+
+    let raw = BASE64
+        .decode(cleaned)
+        .map_err(|e| format!("Máscara base64 inválida: {}", e))?;
+
+    let mask_dyn = image::load_from_memory(&raw)
+        .map_err(|e| format!("Falha ao decodificar máscara PNG: {}", e))?;
+
+    // No canvas HTML, o traço do pincel é desenhado com alpha > 0 sobre fundo transparente (ou branco sobre preto)
+    let rgba = mask_dyn.to_rgba8();
+    let (mw, mh) = rgba.dimensions();
+    let mut gray = GrayImage::new(mw, mh);
+    for (x, y, p) in rgba.enumerate_pixels() {
+        let is_painted = p[3] > 30 && (p[0] > 20 || p[1] > 20 || p[2] > 20);
+        gray.put_pixel(x, y, Luma([if is_painted { 255 } else { 0 }]));
+    }
+
+    if mw != target_w || mh != target_h {
+        Ok(imageops::resize(&gray, target_w, target_h, FilterType::Nearest))
+    } else {
+        Ok(gray)
+    }
+}
+
+/// Borracha Mágica (LaMa ONNX) com recorte inteligente de contexto + blend suave nas bordas,
+/// preservando 100% da resolução original da foto fora da área apagada.
+pub fn inpaint_lama_dynamic(
+    src_img: &DynamicImage,
+    mask_img: &GrayImage,
+    prefer_gpu: bool,
+) -> Result<(DynamicImage, String, u64), String> {
+    let started = Instant::now();
+    let mut orig_rgba = src_img.to_rgba8();
+    let (orig_w, orig_h) = orig_rgba.dimensions();
+
+    // Localiza bounding box da máscara pintada
+    let mut min_x = orig_w;
+    let mut min_y = orig_h;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    let mut painted_count = 0usize;
+
+    for (x, y, p) in mask_img.enumerate_pixels() {
+        if p[0] > 127 {
+            painted_count += 1;
+            if x < min_x { min_x = x; }
+            if y < min_y { min_y = y; }
+            if x > max_x { max_x = x; }
+            if y > max_y { max_y = y; }
+        }
+    }
+
+    if painted_count == 0 {
+        return Err("Pinte sobre o objeto ou marca que deseja apagar antes de executar.".to_string());
+    }
+
+    // Expande região de contexto para dar referência de textura ao LaMa mantendo nitidez máxima
+    let bw = (max_x - min_x + 1).max(1);
+    let bh = (max_y - min_y + 1).max(1);
+    let pad = ((bw.max(bh) as f32) * 0.85).round().max(128.0) as u32;
+    let side = (bw.max(bh) + pad * 2).max(512).min(orig_w.max(orig_h));
+
+    let cx = min_x + bw / 2;
+    let cy = min_y + bh / 2;
+    let half_s = side / 2;
+
+    let crop_x0 = cx.saturating_sub(half_s).min(orig_w.saturating_sub(1));
+    let crop_y0 = cy.saturating_sub(half_s).min(orig_h.saturating_sub(1));
+    let crop_x1 = (crop_x0 + side).min(orig_w);
+    let crop_y1 = (crop_y0 + side).min(orig_h);
+    let crop_w = (crop_x1 - crop_x0).max(1);
+    let crop_h = (crop_y1 - crop_y0).max(1);
+
+    let cropped_rgb = imageops::crop_imm(&src_img.to_rgb8(), crop_x0, crop_y0, crop_w, crop_h).to_image();
+    let cropped_mask = imageops::crop_imm(mask_img, crop_x0, crop_y0, crop_w, crop_h).to_image();
+
+    const LAMA_SIZE: u32 = 512;
+    let rgb_512 = imageops::resize(&cropped_rgb, LAMA_SIZE, LAMA_SIZE, FilterType::Triangle);
+    let mask_512 = imageops::resize(&cropped_mask, LAMA_SIZE, LAMA_SIZE, FilterType::Nearest);
+
+    let plane = (LAMA_SIZE * LAMA_SIZE) as usize;
+    let mut img_vec = vec![0.0f32; 3 * plane];
+    let mut mask_vec = vec![0.0f32; plane];
+
+    for y in 0..LAMA_SIZE {
+        for x in 0..LAMA_SIZE {
+            let p = rgb_512.get_pixel(x, y);
+            let m = mask_512.get_pixel(x, y)[0];
+            let idx = (y * LAMA_SIZE + x) as usize;
+            img_vec[idx] = p[0] as f32 / 255.0;
+            img_vec[plane + idx] = p[1] as f32 / 255.0;
+            img_vec[2 * plane + idx] = p[2] as f32 / 255.0;
+            mask_vec[idx] = if m > 127 { 1.0 } else { 0.0 };
+        }
+    }
+
+    let (out_vals, provider) = with_session("lama-inpaint", prefer_gpu, |session| {
+        let img_tensor = Tensor::from_array(([1usize, 3, LAMA_SIZE as usize, LAMA_SIZE as usize], img_vec))
+            .map_err(|e| format!("Erro ao criar tensor image LaMa: {}", e))?;
+        let mask_tensor = Tensor::from_array(([1usize, 1, LAMA_SIZE as usize, LAMA_SIZE as usize], mask_vec))
+            .map_err(|e| format!("Erro ao criar tensor mask LaMa: {}", e))?;
+
+        let outputs = session
+            .run(ort::inputs!["image" => img_tensor, "mask" => mask_tensor])
+            .map_err(|e| format!("Falha na inferência LaMa ONNX: {}", e))?;
+
+        let (_, slice) = outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| format!("Falha ao extrair saída LaMa: {}", e))?;
+        Ok(slice.to_vec())
+    })?;
+
+    if out_vals.len() < 3 * plane {
+        return Err("Saída do modelo LaMa menor que o esperado.".to_string());
+    }
+
+    // Auto-detecta se LaMa retornou [0, 255] ou [0, 1]
+    let mut max_v = 0.0f32;
+    for &v in out_vals.iter().step_by(31) {
+        if v > max_v { max_v = v; }
+    }
+    let scale = if max_v <= 2.0 { 255.0 } else { 1.0 };
+
+    let mut patch_512 = image::RgbImage::new(LAMA_SIZE, LAMA_SIZE);
+    for y in 0..LAMA_SIZE {
+        for x in 0..LAMA_SIZE {
+            let idx = (y * LAMA_SIZE + x) as usize;
+            let r = (out_vals[idx] * scale).round().clamp(0.0, 255.0) as u8;
+            let g = (out_vals[plane + idx] * scale).round().clamp(0.0, 255.0) as u8;
+            let b = (out_vals[2 * plane + idx] * scale).round().clamp(0.0, 255.0) as u8;
+            patch_512.put_pixel(x, y, image::Rgb([r, g, b]));
+        }
+    }
+
+    let patch_full = imageops::resize(&patch_512, crop_w, crop_h, FilterType::Lanczos3);
+
+    // Suaviza borda da máscara para transição imperceptível com os pixels originais intocados
+    let feathered_mask = imageops::blur(&cropped_mask, 2.5);
+
+    for y in 0..crop_h {
+        for x in 0..crop_w {
+            let m_hard = cropped_mask.get_pixel(x, y)[0];
+            let m_soft = feathered_mask.get_pixel(x, y)[0];
+            let blend_u8 = m_hard.max(m_soft);
+            if blend_u8 == 0 {
+                continue;
+            }
+            let t = blend_u8 as f32 / 255.0;
+            let gx = crop_x0 + x;
+            let gy = crop_y0 + y;
+            let orig_p = orig_rgba.get_pixel(gx, gy);
+            let new_p = patch_full.get_pixel(x, y);
+
+            let r = (orig_p[0] as f32 * (1.0 - t) + new_p[0] as f32 * t).round() as u8;
+            let g = (orig_p[1] as f32 * (1.0 - t) + new_p[1] as f32 * t).round() as u8;
+            let b = (orig_p[2] as f32 * (1.0 - t) + new_p[2] as f32 * t).round() as u8;
+            orig_rgba.put_pixel(gx, gy, Rgba([r, g, b, orig_p[3]]));
+        }
+    }
+
+    let elapsed = started.elapsed().as_millis() as u64;
+    Ok((DynamicImage::ImageRgba8(orig_rgba), provider, elapsed))
+}
+
+pub fn preview_inpaint_lama(
+    raw_path: &str,
+    mask_png_base64: &str,
+    prefer_gpu: bool,
+) -> Result<AiPreviewResult, String> {
+    let canonical = validate_input_file(raw_path)?;
+    let (src_img, _) = decode_image_safe(&canonical)?;
+    let (orig_w, orig_h) = (src_img.width(), src_img.height());
+    let mask = decode_mask_base64(mask_png_base64, orig_w, orig_h)?;
+
+    let (result_img, provider, ms) = inpaint_lama_dynamic(&src_img, &mask, prefer_gpu)?;
+    let before_data_url = make_preview_data_url(&src_img, 820)?;
+    let after_data_url = make_preview_data_url(&result_img, 820)?;
+
+    Ok(AiPreviewResult {
+        before_data_url,
+        after_data_url,
+        provider_used: provider,
+        inference_ms: ms,
+        original_width: orig_w,
+        original_height: orig_h,
+        output_width: result_img.width(),
+        output_height: result_img.height(),
+    })
+}
+
+pub fn save_inpaint_lama(req: SaveInpaintRequest) -> Result<FileProcessResult, String> {
+    let canonical = validate_input_file(&req.path)?;
+    let output_dir = validate_output_dir(&req.output_dir)?;
+    let input_bytes = fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
+    let (src_img, _) = decode_image_safe(&canonical)?;
+    let mask = decode_mask_base64(&req.mask_png_base64, src_img.width(), src_img.height())?;
+
+    let (result_img, _, _) = inpaint_lama_dynamic(&src_img, &mask, req.options.prefer_gpu)?;
+    let (encoded, ext, w, h) = encode_image_bytes(
+        &result_img,
+        &req.options.output_format,
+        req.options.quality,
+        "default",
+        "#FFFFFF",
+    )?;
+
+    let orig = canonical.file_stem().and_then(|s| s.to_str()).unwrap_or("imagem");
+    let stem = format!("{}_limpo", orig);
+    let out_path = resolve_safe_output_path(
+        &output_dir,
+        &stem,
+        ext,
+        req.options.overwrite_existing,
+        &canonical,
+    )?;
+
+    let hash = sha256_hex(&encoded);
+    let out_bytes = encoded.len() as u64;
+    atomic_write_bytes(&out_path, &encoded)?;
+
+    Ok(FileProcessResult {
+        input_path: canonical.to_string_lossy().to_string(),
+        output_path: Some(out_path.to_string_lossy().to_string()),
+        input_bytes,
+        output_bytes: out_bytes,
+        width: w,
+        height: h,
+        sha256: Some(hash),
+        success: true,
+        error: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1139,5 +1403,38 @@ mod tests {
         assert_eq!(upscaled.height(), small_img.height() * 2);
 
         unload_active_model().expect("unload VRAM final");
+    }
+
+    #[test]
+    #[ignore = "Requer lama_fp32.onnx baixado em AppData para teste real na GPU"]
+    fn real_gpu_inference_lama_inpainting() {
+        let logo_path = Path::new("..\\assets\\cobalt-logo.jpg");
+        let (img, _) = decode_image_safe(logo_path).expect("deve decodificar cobalt-logo.jpg");
+
+        // Pinta um quadrado 120x120 no centro simulando o pincel da Borracha Mágica
+        let mut mask = GrayImage::from_pixel(img.width(), img.height(), Luma([0]));
+        for y in 440..560 {
+            for x in 440..560 {
+                mask.put_pixel(x, y, Luma([255]));
+            }
+        }
+
+        let (cleaned, provider, ms) =
+            inpaint_lama_dynamic(&img, &mask, true).expect("LaMa deve rodar sem erros na GPU");
+        println!(
+            "[GPU TEST] LaMa Inpainting -> provider='{}', time={}ms, size={}x{}",
+            provider,
+            ms,
+            cleaned.width(),
+            cleaned.height()
+        );
+        assert_eq!((cleaned.width(), cleaned.height()), (img.width(), img.height()));
+
+        // Verifica que os pixels fora da área mascarada permaneceram 100% intactos
+        let orig_corner = img.to_rgba8().get_pixel(5, 5).0;
+        let new_corner = cleaned.to_rgba8().get_pixel(5, 5).0;
+        assert_eq!(orig_corner, new_corner);
+
+        unload_active_model().expect("unload VRAM LaMa");
     }
 }

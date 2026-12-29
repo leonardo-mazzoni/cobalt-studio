@@ -25,6 +25,14 @@ pub fn run() {
             commands::run_ai_remove_bg_batch,
             commands::preview_ai_upscale,
             commands::run_ai_upscale_batch,
+            commands::preview_ai_inpaint,
+            commands::save_ai_inpaint,
+            commands::get_document_engines,
+            commands::inspect_documents,
+            commands::convert_documents_batch,
+            commands::images_to_pdf,
+            commands::merge_pdfs,
+            commands::split_pdf,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao inicializar Cobalt Studio");

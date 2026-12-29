@@ -6,26 +6,50 @@ import { Sidebar } from "./components/Sidebar";
 import { ImageConverterView } from "./features/ImageConverterView";
 import { ProductStandardizerView } from "./features/ProductStandardizerView";
 import { AiStudioView } from "./features/AiStudioView";
+import { DocumentConverterView } from "./features/DocumentConverterView";
 import { SecurityUpdatesView } from "./features/SecurityUpdatesView";
 import {
   checkForGitHubUpdate,
   getSystemSecurityInfo,
+  inspectDocuments,
   inspectImages,
   pickImageFiles,
 } from "./lib/tauriApi";
 import type {
   ActiveTab,
   BatchProgressEvent,
+  DocInfo,
   ImageInfo,
   SystemSecurityInfo,
 } from "./types/cobalt";
 
+const DOC_EXTENSIONS = new Set([
+  "pdf",
+  "docx",
+  "doc",
+  "pptx",
+  "ppt",
+  "xlsx",
+  "xls",
+  "odt",
+  "ods",
+  "odp",
+  "rtf",
+  "md",
+  "markdown",
+  "html",
+  "htm",
+  "txt",
+]);
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("converter");
   const [files, setFiles] = useState<ImageInfo[]>([]);
+  const [docs, setDocs] = useState<DocInfo[]>([]);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [outputDir, setOutputDir] = useState<string>("");
   const [isLoadingFiles, setIsLoadingFiles] = useState(false);
+  const [isLoadingDocs, setIsLoadingDocs] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [progress, setProgress] = useState<BatchProgressEvent | null>(null);
   const [sysInfo, setSysInfo] = useState<SystemSecurityInfo | null>(null);
@@ -51,6 +75,37 @@ export default function App() {
       setIsLoadingFiles(false);
     }
   }, [selectedPath]);
+
+  const ingestDocs = useCallback(async (paths: string[]) => {
+    if (!paths || paths.length === 0) return;
+    setIsLoadingDocs(true);
+    try {
+      const inspected = await inspectDocuments(paths);
+      setDocs((prev) => {
+        const existing = new Set(prev.map((d) => d.path));
+        return [...prev, ...inspected.filter((d) => !existing.has(d.path))];
+      });
+    } catch (err) {
+      console.error("Erro ao inspecionar documentos:", err);
+    } finally {
+      setIsLoadingDocs(false);
+    }
+  }, []);
+
+  const ingestDropped = useCallback(
+    async (paths: string[]) => {
+      const docPaths: string[] = [];
+      const imgPaths: string[] = [];
+      for (const p of paths) {
+        const ext = p.split(".").pop()?.toLowerCase() ?? "";
+        if (DOC_EXTENSIONS.has(ext)) docPaths.push(p);
+        else imgPaths.push(p);
+      }
+      if (imgPaths.length > 0) await ingestPaths(imgPaths);
+      if (docPaths.length > 0) await ingestDocs(docPaths);
+    },
+    [ingestDocs, ingestPaths]
+  );
 
   // Informações do sistema + verificação silenciosa de update (ignora se offline)
   useEffect(() => {
@@ -89,7 +144,7 @@ export default function App() {
           setIsDragging(true);
         } else if (event.payload.type === "drop") {
           setIsDragging(false);
-          ingestPaths(event.payload.paths);
+          ingestDropped(event.payload.paths);
         } else {
           setIsDragging(false);
         }
@@ -101,7 +156,7 @@ export default function App() {
     return () => {
       if (unlisten) unlisten();
     };
-  }, [ingestPaths]);
+  }, [ingestDropped]);
 
   const handleAddFiles = async () => {
     const picked = await pickImageFiles();
@@ -179,6 +234,23 @@ export default function App() {
             onSelectFile={setSelectedPath}
             onRemoveFile={handleRemoveFile}
             onClearAll={handleClearAll}
+          />
+        )}
+
+        {activeTab === "documents" && (
+          <DocumentConverterView
+            docs={docs}
+            imagesQueue={files}
+            outputDir={outputDir}
+            isLoadingDocs={isLoadingDocs}
+            progress={progress}
+            onSetOutputDir={setOutputDir}
+            onAddDocs={ingestDocs}
+            onRemoveDoc={(p) =>
+              setDocs((prev) => prev.filter((d) => d.path !== p))
+            }
+            onClearDocs={() => setDocs([])}
+            onAddImages={handleAddFiles}
           />
         )}
 

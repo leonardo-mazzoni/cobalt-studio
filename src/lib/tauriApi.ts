@@ -8,12 +8,20 @@ import type {
   AiRuntimeStatus,
   BatchReport,
   ConvertBatchRequest,
+  DocConvertBatchRequest,
+  DocEnginesStatus,
+  DocInfo,
+  FileProcessResult,
   ImageInfo,
+  ImagesToPdfRequest,
+  MergePdfsRequest,
   ModelStatus,
   ProductPresetConfig,
   ProductPreviewResult,
   RemoveBgBatchRequest,
   RemoveBgOptions,
+  SaveInpaintRequest,
+  SplitPdfRequest,
   StandardizeBatchRequest,
   SystemSecurityInfo,
   UpscaleBatchRequest,
@@ -145,4 +153,86 @@ export async function runAiUpscaleBatch(
   request: UpscaleBatchRequest
 ): Promise<BatchReport> {
   return invoke<BatchReport>("run_ai_upscale_batch", { request });
+}
+
+// === FASE 3 (BETA): BORRACHA MÁGICA (LAMA) + DOCUMENTOS & PDF ===
+
+export async function previewAiInpaint(
+  path: string,
+  maskPngBase64: string,
+  preferGpu: boolean
+): Promise<AiPreviewResult> {
+  return invoke<AiPreviewResult>("preview_ai_inpaint", {
+    path,
+    maskPngBase64,
+    preferGpu,
+  });
+}
+
+export async function saveAiInpaint(
+  request: SaveInpaintRequest
+): Promise<FileProcessResult> {
+  return invoke<FileProcessResult>("save_ai_inpaint", { request });
+}
+
+export async function pickDocumentFiles(): Promise<string[]> {
+  const selected = await open({
+    multiple: true,
+    title: "Selecionar documentos",
+    filters: [
+      {
+        name: "Documentos suportados",
+        extensions: [
+          "pdf",
+          "docx",
+          "doc",
+          "pptx",
+          "ppt",
+          "xlsx",
+          "xls",
+          "odt",
+          "ods",
+          "odp",
+          "rtf",
+          "md",
+          "markdown",
+          "html",
+          "htm",
+          "txt",
+        ],
+      },
+    ],
+  });
+  if (!selected) return [];
+  return Array.isArray(selected) ? selected : [selected];
+}
+
+export async function getDocumentEngines(): Promise<DocEnginesStatus> {
+  return invoke<DocEnginesStatus>("get_document_engines");
+}
+
+export async function inspectDocuments(paths: string[]): Promise<DocInfo[]> {
+  return invoke<DocInfo[]>("inspect_documents", { paths });
+}
+
+export async function convertDocumentsBatch(
+  request: DocConvertBatchRequest
+): Promise<BatchReport> {
+  return invoke<BatchReport>("convert_documents_batch", { request });
+}
+
+export async function imagesToPdf(
+  request: ImagesToPdfRequest
+): Promise<FileProcessResult> {
+  return invoke<FileProcessResult>("images_to_pdf", { request });
+}
+
+export async function mergePdfs(
+  request: MergePdfsRequest
+): Promise<FileProcessResult> {
+  return invoke<FileProcessResult>("merge_pdfs", { request });
+}
+
+export async function splitPdf(request: SplitPdfRequest): Promise<BatchReport> {
+  return invoke<BatchReport>("split_pdf", { request });
 }

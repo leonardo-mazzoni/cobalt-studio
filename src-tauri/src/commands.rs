@@ -1,10 +1,17 @@
+use crate::engines::doc_engine::{
+    get_doc_engines_status, inspect_single_document, run_convert_documents_batch,
+    run_images_to_pdf, run_merge_pdfs, run_split_pdf, DocConvertBatchRequest, DocEnginesStatus,
+    DocInfo, ImagesToPdfRequest, MergePdfsRequest, SplitPdfRequest,
+};
 use crate::engines::image_engine::{
-    inspect_single_image, run_convert_batch, BatchReport, ConvertBatchRequest, ImageInfo,
+    inspect_single_image, run_convert_batch, BatchReport, ConvertBatchRequest, FileProcessResult,
+    ImageInfo,
 };
 use crate::engines::onnx_ai::{
-    get_ai_runtime_status, preview_remove_background, preview_upscale_2x, run_remove_bg_batch,
-    run_upscale_batch, unload_active_model, AiPreviewResult, AiRuntimeStatus,
-    RemoveBgBatchRequest, RemoveBgOptions, UpscaleBatchRequest, UpscaleOptions,
+    get_ai_runtime_status, preview_inpaint_lama, preview_remove_background, preview_upscale_2x,
+    run_remove_bg_batch, run_upscale_batch, save_inpaint_lama, unload_active_model,
+    AiPreviewResult, AiRuntimeStatus, RemoveBgBatchRequest, RemoveBgOptions, SaveInpaintRequest,
+    UpscaleBatchRequest, UpscaleOptions,
 };
 use crate::engines::product_std::{
     preview_product, run_standardize_batch, ProductPresetConfig, ProductPreviewResult,
@@ -158,4 +165,75 @@ pub async fn run_ai_upscale_batch(
     tauri::async_runtime::spawn_blocking(move || run_upscale_batch(request, &app))
         .await
         .map_err(|e| format!("Falha no lote de upscaling: {}", e))?
+}
+
+// === FASE 3 (BETA): BORRACHA MÁGICA (LAMA) + DOCUMENTOS & PDF ===
+
+#[tauri::command]
+pub async fn preview_ai_inpaint(
+    path: String,
+    mask_png_base64: String,
+    prefer_gpu: bool,
+) -> Result<AiPreviewResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        preview_inpaint_lama(&path, &mask_png_base64, prefer_gpu)
+    })
+    .await
+    .map_err(|e| format!("Falha na Borracha Mágica (LaMa): {}", e))?
+}
+
+#[tauri::command]
+pub async fn save_ai_inpaint(request: SaveInpaintRequest) -> Result<FileProcessResult, String> {
+    tauri::async_runtime::spawn_blocking(move || save_inpaint_lama(request))
+        .await
+        .map_err(|e| format!("Falha ao salvar imagem limpa: {}", e))?
+}
+
+#[tauri::command]
+pub fn get_document_engines() -> DocEnginesStatus {
+    get_doc_engines_status()
+}
+
+#[tauri::command]
+pub async fn inspect_documents(paths: Vec<String>) -> Result<Vec<DocInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let results: Vec<DocInfo> = paths
+            .par_iter()
+            .filter_map(|p| inspect_single_document(p).ok())
+            .collect();
+        Ok(results)
+    })
+    .await
+    .map_err(|e| format!("Falha ao inspecionar documentos: {}", e))?
+}
+
+#[tauri::command]
+pub async fn convert_documents_batch(
+    request: DocConvertBatchRequest,
+    app: AppHandle,
+) -> Result<BatchReport, String> {
+    tauri::async_runtime::spawn_blocking(move || run_convert_documents_batch(request, &app))
+        .await
+        .map_err(|e| format!("Falha na conversão de documentos: {}", e))?
+}
+
+#[tauri::command]
+pub async fn images_to_pdf(request: ImagesToPdfRequest) -> Result<FileProcessResult, String> {
+    tauri::async_runtime::spawn_blocking(move || run_images_to_pdf(request))
+        .await
+        .map_err(|e| format!("Falha ao gerar PDF de imagens: {}", e))?
+}
+
+#[tauri::command]
+pub async fn merge_pdfs(request: MergePdfsRequest) -> Result<FileProcessResult, String> {
+    tauri::async_runtime::spawn_blocking(move || run_merge_pdfs(request))
+        .await
+        .map_err(|e| format!("Falha ao juntar PDFs: {}", e))?
+}
+
+#[tauri::command]
+pub async fn split_pdf(request: SplitPdfRequest) -> Result<BatchReport, String> {
+    tauri::async_runtime::spawn_blocking(move || run_split_pdf(request))
+        .await
+        .map_err(|e| format!("Falha ao dividir PDF: {}", e))?
 }
