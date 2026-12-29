@@ -45,11 +45,11 @@ export function Sidebar({
       icon: LayoutGrid,
     },
     {
-      id: "roadmap",
-      label: "IA Local & Docs",
-      subtitle: "Fase 2 • RTX 3060 / PDF",
+      id: "ai-studio",
+      label: "Estúdio IA",
+      subtitle: "Remover Fundo • Upscale 2×",
       icon: Sparkles,
-      badge: "Breve",
+      badge: "GPU",
     },
     {
       id: "security",

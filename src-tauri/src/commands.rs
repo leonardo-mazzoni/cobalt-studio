@@ -1,10 +1,16 @@
 use crate::engines::image_engine::{
     inspect_single_image, run_convert_batch, BatchReport, ConvertBatchRequest, ImageInfo,
 };
+use crate::engines::onnx_ai::{
+    get_ai_runtime_status, preview_remove_background, preview_upscale_2x, run_remove_bg_batch,
+    run_upscale_batch, unload_active_model, AiPreviewResult, AiRuntimeStatus,
+    RemoveBgBatchRequest, RemoveBgOptions, UpscaleBatchRequest, UpscaleOptions,
+};
 use crate::engines::product_std::{
     preview_product, run_standardize_batch, ProductPresetConfig, ProductPreviewResult,
     StandardizeBatchRequest,
 };
+use crate::models::manager::{delete_model, download_model, list_models_status, ModelStatus};
 use crate::security::{MAX_DECODE_ALLOC_BYTES, MAX_IMAGE_DIMENSION, MAX_INPUT_FILE_BYTES};
 use rayon::prelude::*;
 use serde::Serialize;
@@ -80,4 +86,76 @@ pub fn get_system_security_info(app: AppHandle) -> SystemSecurityInfo {
         max_dimension_px: MAX_IMAGE_DIMENSION,
         max_decode_ram_mb: MAX_DECODE_ALLOC_BYTES / (1024 * 1024),
     }
+}
+
+// === FASE 2: IA LOCAL (ONNX RUNTIME DIRECTML / CPU) ===
+
+#[tauri::command]
+pub fn list_ai_models() -> Result<Vec<ModelStatus>, String> {
+    list_models_status()
+}
+
+#[tauri::command]
+pub async fn download_ai_model(model_id: String, app: AppHandle) -> Result<ModelStatus, String> {
+    download_model(&model_id, &app).await
+}
+
+#[tauri::command]
+pub fn delete_ai_model(model_id: String) -> Result<(), String> {
+    // Se o modelo excluído estiver ativo na VRAM, descarrega antes
+    let status = get_ai_runtime_status();
+    if status.active_model_id.as_deref() == Some(model_id.as_str()) {
+        let _ = unload_active_model();
+    }
+    delete_model(&model_id)
+}
+
+#[tauri::command]
+pub fn get_ai_status() -> AiRuntimeStatus {
+    get_ai_runtime_status()
+}
+
+#[tauri::command]
+pub fn unload_ai_model() -> Result<(), String> {
+    unload_active_model()
+}
+
+#[tauri::command]
+pub async fn preview_ai_remove_bg(
+    path: String,
+    options: RemoveBgOptions,
+) -> Result<AiPreviewResult, String> {
+    tauri::async_runtime::spawn_blocking(move || preview_remove_background(&path, &options))
+        .await
+        .map_err(|e| format!("Falha na inferência de remoção de fundo: {}", e))?
+}
+
+#[tauri::command]
+pub async fn run_ai_remove_bg_batch(
+    request: RemoveBgBatchRequest,
+    app: AppHandle,
+) -> Result<BatchReport, String> {
+    tauri::async_runtime::spawn_blocking(move || run_remove_bg_batch(request, &app))
+        .await
+        .map_err(|e| format!("Falha no lote de remoção de fundo: {}", e))?
+}
+
+#[tauri::command]
+pub async fn preview_ai_upscale(
+    path: String,
+    options: UpscaleOptions,
+) -> Result<AiPreviewResult, String> {
+    tauri::async_runtime::spawn_blocking(move || preview_upscale_2x(&path, &options))
+        .await
+        .map_err(|e| format!("Falha na inferência de upscaling: {}", e))?
+}
+
+#[tauri::command]
+pub async fn run_ai_upscale_batch(
+    request: UpscaleBatchRequest,
+    app: AppHandle,
+) -> Result<BatchReport, String> {
+    tauri::async_runtime::spawn_blocking(move || run_upscale_batch(request, &app))
+        .await
+        .map_err(|e| format!("Falha no lote de upscaling: {}", e))?
 }

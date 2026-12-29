@@ -16,6 +16,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Detect release channel (Stable vs Beta/Pre-release)
+        id: channel
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $isPre = $tag -match "-(beta|alpha|rc)"
+          "is_prerelease=$($isPre.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          if ($isPre) {
+            "channel_label=Beta (Pre-release)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            "channel_label=Oficial (Estável)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -40,12 +53,16 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: v__VERSION__
-          releaseName: "Cobalt Studio v__VERSION__"
+          tagName: ${{ github.ref_name }}
+          releaseName: "Cobalt Studio ${{ github.ref_name }} — ${{ steps.channel.outputs.channel_label }}"
           releaseBody: |
-            ## Cobalt Studio v__VERSION__
-            Atualização automática disponível diretamente pelo aplicativo.
-            - Processamento 100% offline em Rust
-            - Instalador Windows (.exe) assinado criptograficamente
+            ## Cobalt Studio ${{ github.ref_name }} (${{ steps.channel.outputs.channel_label }})
+
+            Consulte o detalhamento completo das novidades em [CHANGELOG.md](https://github.com/leonardo-mazzoni/cobalt-studio/blob/main/CHANGELOG.md).
+
+            ### Como instalar ou atualizar
+            - **Nova instalação:** baixe `Cobalt.Studio_*_x64-setup.exe` nos **Assets** abaixo.
+            - **Atualização automática (versões estáveis):** abra o Cobalt Studio → **Segurança & Update → Verificar no GitHub**.
+            - **Modelos de IA preservados:** seus modelos em `%LOCALAPPDATA%\CobaltStudio\models\` não precisam ser baixados novamente.
           releaseDraft: false
-          prerelease: false
+          prerelease: ${{ steps.channel.outputs.is_prerelease == 'true' }}

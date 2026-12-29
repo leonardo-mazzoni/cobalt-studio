@@ -5,7 +5,7 @@ import type { Update } from "@tauri-apps/plugin-updater";
 import { Sidebar } from "./components/Sidebar";
 import { ImageConverterView } from "./features/ImageConverterView";
 import { ProductStandardizerView } from "./features/ProductStandardizerView";
-import { RoadmapComingSoonView } from "./features/RoadmapComingSoonView";
+import { AiStudioView } from "./features/AiStudioView";
 import { SecurityUpdatesView } from "./features/SecurityUpdatesView";
 import {
   checkForGitHubUpdate,
@@ -166,7 +166,21 @@ export default function App() {
           />
         )}
 
-        {activeTab === "roadmap" && <RoadmapComingSoonView />}
+        {activeTab === "ai-studio" && (
+          <AiStudioView
+            files={files}
+            selectedPath={selectedPath}
+            outputDir={outputDir}
+            isLoadingFiles={isLoadingFiles}
+            isDragging={isDragging}
+            progress={progress}
+            onSetOutputDir={setOutputDir}
+            onAddFiles={handleAddFiles}
+            onSelectFile={setSelectedPath}
+            onRemoveFile={handleRemoveFile}
+            onClearAll={handleClearAll}
+          />
+        )}
 
         {activeTab === "security" && (
           <SecurityUpdatesView

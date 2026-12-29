@@ -1,4 +1,77 @@
-export type ActiveTab = "converter" | "standardizer" | "roadmap" | "security";
+export type ActiveTab = "converter" | "standardizer" | "ai-studio" | "security";
+
+export interface ModelStatus {
+  id: string;
+  name: string;
+  category: "background_removal" | "upscale" | string;
+  description: string;
+  license: string;
+  vramEstimate: string;
+  approxMb: number;
+  installed: boolean;
+  installedBytes: number;
+  localPath: string | null;
+  sha256Short: string;
+  recommended: boolean;
+}
+
+export interface ModelDownloadProgress {
+  modelId: string;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  stage: "downloading" | "verifying" | "done" | "error" | string;
+}
+
+export interface AiRuntimeStatus {
+  activeModelId: string | null;
+  activeProvider: string | null;
+  directmlAvailable: boolean;
+  modelsDirectory: string;
+}
+
+export interface RemoveBgOptions {
+  modelId: string;
+  preferGpu: boolean;
+  defringe: boolean;
+  edgeSoftness: number;
+  outputFormat: "png" | "webp" | "jpg";
+  quality: number;
+  solidBgHex: string | null;
+  applyProductPreset: ProductPresetConfig | null;
+  overwriteExisting: boolean;
+}
+
+export interface RemoveBgBatchRequest {
+  inputPaths: string[];
+  outputDir: string;
+  options: RemoveBgOptions;
+}
+
+export interface AiPreviewResult {
+  beforeDataUrl: string;
+  afterDataUrl: string;
+  providerUsed: string;
+  inferenceMs: number;
+  originalWidth: number;
+  originalHeight: number;
+  outputWidth: number;
+  outputHeight: number;
+}
+
+export interface UpscaleOptions {
+  modelId: string;
+  preferGpu: boolean;
+  outputFormat: "png" | "webp" | "jpg";
+  quality: number;
+  overwriteExisting: boolean;
+}
+
+export interface UpscaleBatchRequest {
+  inputPaths: string[];
+  outputDir: string;
+  options: UpscaleOptions;
+}
 
 export interface ImageInfo {
   path: string;

@@ -1,5 +1,6 @@
 mod commands;
 mod engines;
+mod models;
 mod security;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -15,6 +16,15 @@ pub fn run() {
             commands::preview_product_standard,
             commands::standardize_products_batch,
             commands::get_system_security_info,
+            commands::list_ai_models,
+            commands::download_ai_model,
+            commands::delete_ai_model,
+            commands::get_ai_status,
+            commands::unload_ai_model,
+            commands::preview_ai_remove_bg,
+            commands::run_ai_remove_bg_batch,
+            commands::preview_ai_upscale,
+            commands::run_ai_upscale_batch,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao inicializar Cobalt Studio");

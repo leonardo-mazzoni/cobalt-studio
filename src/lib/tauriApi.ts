@@ -4,13 +4,20 @@ import { openPath } from "@tauri-apps/plugin-opener";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import type {
+  AiPreviewResult,
+  AiRuntimeStatus,
   BatchReport,
   ConvertBatchRequest,
   ImageInfo,
+  ModelStatus,
   ProductPresetConfig,
   ProductPreviewResult,
+  RemoveBgBatchRequest,
+  RemoveBgOptions,
   StandardizeBatchRequest,
   SystemSecurityInfo,
+  UpscaleBatchRequest,
+  UpscaleOptions,
 } from "../types/cobalt";
 
 export async function pickImageFiles(): Promise<string[]> {
@@ -90,4 +97,52 @@ export async function checkForGitHubUpdate(): Promise<Update | null> {
 
 export async function relaunchApp(): Promise<void> {
   await relaunch();
+}
+
+// === FASE 2: IA LOCAL ===
+
+export async function listAiModels(): Promise<ModelStatus[]> {
+  return invoke<ModelStatus[]>("list_ai_models");
+}
+
+export async function downloadAiModel(modelId: string): Promise<ModelStatus> {
+  return invoke<ModelStatus>("download_ai_model", { modelId });
+}
+
+export async function deleteAiModel(modelId: string): Promise<void> {
+  return invoke<void>("delete_ai_model", { modelId });
+}
+
+export async function getAiStatus(): Promise<AiRuntimeStatus> {
+  return invoke<AiRuntimeStatus>("get_ai_status");
+}
+
+export async function unloadAiModel(): Promise<void> {
+  return invoke<void>("unload_ai_model");
+}
+
+export async function previewAiRemoveBg(
+  path: string,
+  options: RemoveBgOptions
+): Promise<AiPreviewResult> {
+  return invoke<AiPreviewResult>("preview_ai_remove_bg", { path, options });
+}
+
+export async function runAiRemoveBgBatch(
+  request: RemoveBgBatchRequest
+): Promise<BatchReport> {
+  return invoke<BatchReport>("run_ai_remove_bg_batch", { request });
+}
+
+export async function previewAiUpscale(
+  path: string,
+  options: UpscaleOptions
+): Promise<AiPreviewResult> {
+  return invoke<AiPreviewResult>("preview_ai_upscale", { path, options });
+}
+
+export async function runAiUpscaleBatch(
+  request: UpscaleBatchRequest
+): Promise<BatchReport> {
+  return invoke<BatchReport>("run_ai_upscale_batch", { request });
 }
