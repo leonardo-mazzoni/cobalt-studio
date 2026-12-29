@@ -1,5 +1,25 @@
 export type ActiveTab = "converter" | "standardizer" | "ai-studio" | "security";
 
+export type UpdateChannel = "stable" | "beta";
+
+export interface ChannelUpdateInfo {
+  available: boolean;
+  currentVersion: string;
+  targetVersion: string | null;
+  channel: UpdateChannel;
+  isPrerelease: boolean;
+  isDowngrade: boolean;
+  notes: string | null;
+  pubDate: string | null;
+}
+
+export interface UpdateDownloadProgress {
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  stage: "downloading" | "finished" | string;
+}
+
 export interface ModelStatus {
   id: string;
   name: string;

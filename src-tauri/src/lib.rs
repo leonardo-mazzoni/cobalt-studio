@@ -2,6 +2,7 @@ mod commands;
 mod engines;
 mod models;
 mod security;
+mod updater;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -25,6 +26,8 @@ pub fn run() {
             commands::run_ai_remove_bg_batch,
             commands::preview_ai_upscale,
             commands::run_ai_upscale_batch,
+            commands::check_channel_update,
+            commands::install_pending_update,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao inicializar Cobalt Studio");

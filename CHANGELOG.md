@@ -5,6 +5,21 @@ Você pode baixar a versão mais recente ou qualquer versão anterior diretament
 
 ---
 
+## [v0.2.1] — Hotfix: Seletor de Canal Estável / Beta no Auto-Updater
+**Canal:** Oficial (Estável) • **Tipo:** Hotfix sobre a `v0.2.0`
+
+### Por que esta Hotfix foi lançada?
+O Auto-Updater padrão do GitHub (`/releases/latest/download/latest.json`) entrega exclusivamente versões oficiais estáveis — ignorando versões marcadas como **Pre-release (Beta)** como a linha `v0.2.5-beta`. Esta hotfix foi criada sobre a `v0.2.0` (e também sincronizada na **`v0.2.5-beta.2`** para evitar regressões) para que qualquer usuário possa escolher diretamente dentro do aplicativo se deseja permanecer no **Canal Estável** ou participar do **Canal Beta (Pre-release)** sem precisar baixar instaladores manualmente.
+
+### Novidades
+- **Seletor de Canal (Estável vs. Beta / Pre-release)** na aba **Segurança & Update**:
+  - **Canal Estável (padrão):** busca apenas versões oficiais recomendadas (`Latest`).
+  - **Canal Beta (Pre-release):** consulta a API de Releases do GitHub e baixa automaticamente a Pre-release mais recente mantendo a mesma verificação criptográfica **Ed25519** e restrição estrita ao repositório oficial `leonardo-mazzoni/cobalt-studio`.
+- **Opção "Permitir trocar de canal":** permite alternar livremente entre Beta e Estável (incluindo retornar de uma Beta para a versão Estável oficial).
+- **Atalho direto para todas as versões** no GitHub Releases dentro do app.
+
+---
+
 ## [v0.2.0] — Fase 2: Estúdio de IA Local (RTX / DirectML)
 **Canal:** Oficial (Estável) • **Instalador Windows:** ~16,4 MB (ONNX Runtime + DirectML embutidos)
 

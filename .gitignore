@@ -16,5 +16,6 @@ src-tauri/resources/
 
 # Logs & OS
 *.log
+*.lnk
 .DS_Store
 Thumbs.db

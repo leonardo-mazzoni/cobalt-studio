@@ -502,7 +502,7 @@ dependencies = [
 
 [[package]]
 name = "cobalt-studio"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",
@@ -513,6 +513,7 @@ dependencies = [
  "rayon",
  "reqwest 0.12.28",
  "resvg",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -522,6 +523,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-process",
  "tauri-plugin-updater",
+ "url",
 ]
 
 [[package]]
