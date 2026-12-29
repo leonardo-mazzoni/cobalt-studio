@@ -2,6 +2,7 @@ mod commands;
 mod engines;
 mod models;
 mod security;
+mod updater;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -33,6 +34,8 @@ pub fn run() {
             commands::images_to_pdf,
             commands::merge_pdfs,
             commands::split_pdf,
+            commands::check_channel_update,
+            commands::install_pending_update,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao inicializar Cobalt Studio");

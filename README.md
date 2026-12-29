@@ -10,9 +10,10 @@ Todas as versões ficam organizadas na página de **[Releases do GitHub](https:/
 
 | Versão | Canal | Destaques | Download / Notas |
 | :--- | :--- | :--- | :--- |
-| **`v0.2.5-beta.1`** | **Beta (Pre-release)** | **Fase 3 em Testes:** Conversor de Documentos (`PDF ↔ DOCX`, `PPTX/MD/HTML/TXT → PDF`), Ferramentas PDF nativas (*Merge, Split, Imagens → PDF*) e **Borracha Mágica IA (LaMa ONNX)** com pincel interativo. | [Ver v0.2.5-beta.1](https://github.com/leonardo-mazzoni/cobalt-studio/releases/tag/v0.2.5-beta.1) |
-| **`v0.2.0`** | **Estável (Recomendada)** | **Estúdio IA Local:** Remover Fundo (*BiRefNet Lite/Full* e *BEN2*, licença MIT), Upscaler 2× (*Swin2SR*), comparador Antes/Depois, Model Manager SHA-256 e gestão de VRAM na GPU (DirectML). | [Ver v0.2.0](https://github.com/leonardo-mazzoni/cobalt-studio/releases/tag/v0.2.0) |
-| **`v0.1.0`** | Estável (Anterior) | **Fundação Fase 1:** Conversor paralelo de imagens em Rust, Padronizador de Produtos com presets/sombras, limpeza EXIF/GPS, escrita atômica e Auto-Updater Ed25519. | [Ver v0.1.0](https://github.com/leonardo-mazzoni/cobalt-studio/releases/tag/v0.1.0) |
+| **`v0.2.5-beta.2`** | **Beta (Pre-release)** | **Fase 3 Beta (sincronizada com Hotfix `v0.2.1`):** Conversor de Documentos (`PDF ↔ DOCX`, `PPTX/MD/HTML/TXT → PDF`), Ferramentas PDF nativas (*Merge, Split, Imagens → PDF*), **Borracha Mágica IA (LaMa ONNX)** + **Seletor de Canal Estável/Beta**. | [Ver v0.2.5-beta.2](https://github.com/leonardo-mazzoni/cobalt-studio/releases/tag/v0.2.5-beta.2) |
+| **`v0.2.1`** | **Estável (Recomendada — Hotfix)** | **Hotfix Auto-Updater:** adiciona seletor de canal **Estável / Beta (Pre-release)** assinado com Ed25519 + troca de canal direto na aba *Segurança & Update* sobre a base estável da Fase 2. | [Ver v0.2.1](https://github.com/leonardo-mazzoni/cobalt-studio/releases/tag/v0.2.1) |
+| **`v0.2.0`** | Estável (Anterior) | **Estúdio IA Local:** Remover Fundo (*BiRefNet Lite/Full* e *BEN2*, licença MIT), Upscaler 2× (*Swin2SR*), comparador Antes/Depois, Model Manager SHA-256 e gestão de VRAM na GPU (DirectML). | [Ver v0.2.0](https://github.com/leonardo-mazzoni/cobalt-studio/releases/tag/v0.2.0) |
+| **`v0.1.0`** | Estável (Inicial) | **Fundação Fase 1:** Conversor paralelo de imagens em Rust, Padronizador de Produtos com presets/sombras, limpeza EXIF/GPS, escrita atômica e Auto-Updater Ed25519. | [Ver v0.1.0](https://github.com/leonardo-mazzoni/cobalt-studio/releases/tag/v0.1.0) |
 
 > **Como navegar e instalar qualquer versão:**
 > 1. Acesse **[Releases](https://github.com/leonardo-mazzoni/cobalt-studio/releases)** para ver o histórico completo, as novidades de cada versão e a tag **Latest** (estável) ou **Pre-release** (beta de testes).

@@ -5,6 +5,28 @@ Você pode baixar a versão mais recente ou qualquer versão anterior diretament
 
 ---
 
+## [v0.2.5-beta.2] — Fase 3 (Beta) sincronizada com Hotfix `v0.2.1`
+**Canal:** Beta (Pre-release de testes)
+
+### Novidades
+- **Sincronização da Hotfix `v0.2.1`:** inclui o novo **Seletor de Canal (Estável / Beta)** com verificação **Ed25519** e opção de troca de canal (permitindo inclusive retornar para o canal Estável ou avançar para a futura `v0.3.0` sem regressão).
+- Mantém todos os recursos da Fase 3 (`v0.2.5-beta.1`): **Conversor Universal de Documentos/PDF** + **Ferramentas PDF Nativas em Rust** + **Borracha Mágica (LaMa ONNX)**.
+
+---
+
+## [v0.2.1] — Hotfix: Seletor de Canal Estável / Beta no Auto-Updater
+**Canal:** Oficial (Estável) • **Tipo:** Hotfix sobre a `v0.2.0`
+
+### Por que esta Hotfix foi lançada?
+O endpoint padrão `/releases/latest/download/latest.json` do GitHub entrega apenas versões oficiais estáveis, ignorando versões **Pre-release (Beta)** como a linha `v0.2.5-beta`. Esta hotfix foi lançada sobre a `v0.2.0` (e imediatamente sincronizada na **`v0.2.5-beta.2`**) para permitir que qualquer usuário escolha direto dentro do aplicativo entre o **Canal Estável** e o **Canal Beta (Pre-release)** sem baixar instaladores manualmente.
+
+### Novidades
+- **Seletor de Canal (Estável vs. Beta / Pre-release)** na aba **Segurança & Update** com comparação SemVer (garantindo que hotfixes antigos nunca sobrescrevam betas mais novas) e validação criptográfica **Ed25519** restrita ao repositório oficial.
+- **Opção "Permitir trocar de canal"** (ex.: voltar da Beta para a Estável quando desejar).
+- **Atalho direto** para navegar por todas as versões no GitHub Releases.
+
+---
+
 ## [v0.2.5-beta.1] — Fase 3 (Beta): Conversor de Documentos, Ferramentas PDF & Borracha Mágica (LaMa)
 **Canal:** Beta (Pre-release de testes) • **Nota:** mantém `v0.2.0` como versão oficial no Auto-Updater até a estabilização da `v0.3.0`.
 

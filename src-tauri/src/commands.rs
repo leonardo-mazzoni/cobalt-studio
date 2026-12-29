@@ -19,6 +19,9 @@ use crate::engines::product_std::{
 };
 use crate::models::manager::{delete_model, download_model, list_models_status, ModelStatus};
 use crate::security::{MAX_DECODE_ALLOC_BYTES, MAX_IMAGE_DIMENSION, MAX_INPUT_FILE_BYTES};
+use crate::updater::{
+    check_update_by_channel, install_pending_channel_update, ChannelUpdateInfo,
+};
 use rayon::prelude::*;
 use serde::Serialize;
 use tauri::AppHandle;
@@ -236,4 +239,20 @@ pub async fn split_pdf(request: SplitPdfRequest) -> Result<BatchReport, String> 
     tauri::async_runtime::spawn_blocking(move || run_split_pdf(request))
         .await
         .map_err(|e| format!("Falha ao dividir PDF: {}", e))?
+}
+
+// === HOTFIX v0.2.1 SINCRONIZADA: SELETOR DE CANAL ESTÁVEL / BETA ===
+
+#[tauri::command]
+pub async fn check_channel_update(
+    channel: String,
+    allow_channel_switch: bool,
+    app: AppHandle,
+) -> Result<ChannelUpdateInfo, String> {
+    check_update_by_channel(&channel, allow_channel_switch, &app).await
+}
+
+#[tauri::command]
+pub async fn install_pending_update(app: AppHandle) -> Result<(), String> {
+    install_pending_channel_update(&app).await
 }

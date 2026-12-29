@@ -1,12 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { openPath } from "@tauri-apps/plugin-opener";
-import { check, type Update } from "@tauri-apps/plugin-updater";
+import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
 import type {
   AiPreviewResult,
   AiRuntimeStatus,
   BatchReport,
+  ChannelUpdateInfo,
   ConvertBatchRequest,
   DocConvertBatchRequest,
   DocEnginesStatus,
@@ -24,6 +24,7 @@ import type {
   SplitPdfRequest,
   StandardizeBatchRequest,
   SystemSecurityInfo,
+  UpdateChannel,
   UpscaleBatchRequest,
   UpscaleOptions,
 } from "../types/cobalt";
@@ -99,8 +100,22 @@ export async function openOutputFolder(dirPath: string): Promise<void> {
   await openPath(dirPath);
 }
 
-export async function checkForGitHubUpdate(): Promise<Update | null> {
-  return check();
+export async function openExternalUrl(url: string): Promise<void> {
+  await openUrl(url);
+}
+
+export async function checkChannelUpdate(
+  channel: UpdateChannel,
+  allowChannelSwitch = false
+): Promise<ChannelUpdateInfo> {
+  return invoke<ChannelUpdateInfo>("check_channel_update", {
+    channel,
+    allowChannelSwitch,
+  });
+}
+
+export async function installPendingUpdate(): Promise<void> {
+  return invoke<void>("install_pending_update");
 }
 
 export async function relaunchApp(): Promise<void> {

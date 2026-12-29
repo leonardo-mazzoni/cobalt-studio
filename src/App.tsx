@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import type { Update } from "@tauri-apps/plugin-updater";
 import { Sidebar } from "./components/Sidebar";
 import { ImageConverterView } from "./features/ImageConverterView";
 import { ProductStandardizerView } from "./features/ProductStandardizerView";
@@ -9,7 +8,7 @@ import { AiStudioView } from "./features/AiStudioView";
 import { DocumentConverterView } from "./features/DocumentConverterView";
 import { SecurityUpdatesView } from "./features/SecurityUpdatesView";
 import {
-  checkForGitHubUpdate,
+  checkChannelUpdate,
   getSystemSecurityInfo,
   inspectDocuments,
   inspectImages,
@@ -18,10 +17,24 @@ import {
 import type {
   ActiveTab,
   BatchProgressEvent,
+  ChannelUpdateInfo,
   DocInfo,
   ImageInfo,
   SystemSecurityInfo,
+  UpdateChannel,
 } from "./types/cobalt";
+
+const CHANNEL_STORAGE_KEY = "cobalt_studio_update_channel_v1";
+
+function loadSavedChannel(): UpdateChannel {
+  try {
+    return localStorage.getItem(CHANNEL_STORAGE_KEY) === "beta"
+      ? "beta"
+      : "stable";
+  } catch {
+    return "stable";
+  }
+}
 
 const DOC_EXTENSIONS = new Set([
   "pdf",
@@ -53,7 +66,19 @@ export default function App() {
   const [isDragging, setIsDragging] = useState(false);
   const [progress, setProgress] = useState<BatchProgressEvent | null>(null);
   const [sysInfo, setSysInfo] = useState<SystemSecurityInfo | null>(null);
-  const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
+  const [updateChannel, setUpdateChannel] =
+    useState<UpdateChannel>(loadSavedChannel);
+  const [availableUpdate, setAvailableUpdate] =
+    useState<ChannelUpdateInfo | null>(null);
+
+  const handleChangeChannel = (next: UpdateChannel) => {
+    setUpdateChannel(next);
+    try {
+      localStorage.setItem(CHANNEL_STORAGE_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const ingestPaths = useCallback(async (paths: string[]) => {
     if (!paths || paths.length === 0) return;
@@ -113,14 +138,14 @@ export default function App() {
       .then(setSysInfo)
       .catch(() => {});
 
-    checkForGitHubUpdate()
-      .then((upd) => {
-        if (upd) setAvailableUpdate(upd);
+    checkChannelUpdate(updateChannel, false)
+      .then((info) => {
+        if (info.available) setAvailableUpdate(info);
       })
       .catch(() => {
-        // Silencioso quando offline ou antes de configurar o repo GitHub
+        // Silencioso quando offline
       });
-  }, []);
+  }, [updateChannel]);
 
   // Eventos de progresso do backend Rust
   useEffect(() => {
@@ -185,7 +210,7 @@ export default function App() {
         onSelectTab={setActiveTab}
         queueCount={files.length}
         sysInfo={sysInfo}
-        hasUpdateAvailable={Boolean(availableUpdate)}
+        hasUpdateAvailable={Boolean(availableUpdate?.available)}
       />
 
       <main className="relative flex-1 overflow-hidden">
@@ -257,6 +282,8 @@ export default function App() {
         {activeTab === "security" && (
           <SecurityUpdatesView
             sysInfo={sysInfo}
+            updateChannel={updateChannel}
+            onChangeChannel={handleChangeChannel}
             availableUpdate={availableUpdate}
             onUpdateFound={setAvailableUpdate}
           />
