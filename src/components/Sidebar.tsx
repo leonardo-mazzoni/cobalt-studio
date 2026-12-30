@@ -48,13 +48,13 @@ export function Sidebar({
     {
       id: "ai-studio",
       label: "Estúdio IA",
-      subtitle: "Fundo • Borracha • 2×",
+      subtitle: "Recorte • Pincel • 2×",
       icon: Sparkles,
       badge: "GPU",
     },
     {
       id: "documents",
-      label: "Documentos & PDF",
+      label: "Documentos",
       subtitle: "PDF • DOCX • PPTX • MD",
       icon: FileText,
       badge: "Beta",
@@ -69,7 +69,7 @@ export function Sidebar({
   ];
 
   return (
-    <aside className="flex h-full w-64 shrink-0 flex-col border-r border-[#232B3E] bg-[#111520]">
+    <aside className="flex h-full w-60 shrink-0 flex-col border-r border-[#232B3E] bg-[#111520]">
       {/* Brand Header */}
       <div className="flex items-center gap-3 border-b border-[#232B3E] px-5 py-5">
         <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-xl border border-[#2563EB]/40 bg-[#090B10] shadow-[0_0_20px_rgba(37,99,235,0.28)]">

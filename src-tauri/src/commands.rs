@@ -9,9 +9,10 @@ use crate::engines::image_engine::{
     ImageInfo,
 };
 use crate::engines::onnx_ai::{
-    get_ai_runtime_status, is_directml_available, preview_inpaint_lama, preview_remove_background,
-    preview_upscale_2x, run_remove_bg_batch, run_upscale_batch, save_inpaint_lama,
-    unload_active_model, AiPreviewResult, AiRuntimeStatus, RemoveBgBatchRequest, RemoveBgOptions,
+    export_refined_cutout, get_ai_runtime_status, get_editor_image_preview, is_directml_available,
+    preview_inpaint_lama, preview_remove_background, preview_upscale_2x, run_remove_bg_batch,
+    run_upscale_batch, save_inpaint_lama, unload_active_model, AiPreviewResult, AiRuntimeStatus,
+    EditorImagePreview, ExportRefinedCutoutRequest, RemoveBgBatchRequest, RemoveBgOptions,
     SaveInpaintRequest, UpscaleBatchRequest, UpscaleOptions,
 };
 use crate::engines::product_std::{
@@ -133,6 +134,13 @@ pub fn unload_ai_model() -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn get_editor_preview(path: String) -> Result<EditorImagePreview, String> {
+    tauri::async_runtime::spawn_blocking(move || get_editor_image_preview(&path))
+        .await
+        .map_err(|e| format!("Falha ao carregar imagem para edição: {}", e))?
+}
+
+#[tauri::command]
 pub async fn preview_ai_remove_bg(
     path: String,
     options: RemoveBgOptions,
@@ -140,6 +148,15 @@ pub async fn preview_ai_remove_bg(
     tauri::async_runtime::spawn_blocking(move || preview_remove_background(&path, &options))
         .await
         .map_err(|e| format!("Falha na inferência de remoção de fundo: {}", e))?
+}
+
+#[tauri::command]
+pub async fn export_ai_refined_cutout(
+    request: ExportRefinedCutoutRequest,
+) -> Result<FileProcessResult, String> {
+    tauri::async_runtime::spawn_blocking(move || export_refined_cutout(request))
+        .await
+        .map_err(|e| format!("Falha ao exportar recorte refinado: {}", e))?
 }
 
 #[tauri::command]

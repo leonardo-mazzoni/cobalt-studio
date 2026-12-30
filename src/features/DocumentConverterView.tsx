@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { BatchReportBanner } from "../components/BatchReportBanner";
+import { ErrorLogPanel } from "../components/ErrorLogPanel";
 import {
   convertDocumentsBatch,
   getDocumentEngines,
@@ -256,7 +257,7 @@ export function DocumentConverterView({
               Documentos & PDF
             </h2>
             <span className="font-mono-tech rounded-full border border-[#06B6D4]/40 bg-[#06B6D4]/15 px-2 py-0.5 text-[10px] font-semibold text-[#06B6D4]">
-              v0.2.5-beta
+              Beta
             </span>
           </div>
           <p className="text-xs text-[#94A3B8]">
@@ -367,18 +368,11 @@ export function DocumentConverterView({
       </div>
 
       {report && (
-        <div className="space-y-2">
-          <BatchReportBanner report={report} onDismiss={() => setReport(null)} />
-          {report.failed > 0 && (
-            <button
-              onClick={onOpenLogs}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-3 py-1.5 text-xs font-medium text-[#FCA5A5] hover:bg-[#EF4444]/20"
-            >
-              <Terminal className="h-3.5 w-3.5" />
-              <span>Abrir Logs Detalhados e Exportar Diagnóstico</span>
-            </button>
-          )}
-        </div>
+        <BatchReportBanner
+          report={report}
+          onDismiss={() => setReport(null)}
+          onOpenLogs={onOpenLogs}
+        />
       )}
 
       {singleResult && singleResult.success && singleResult.outputPath && (
@@ -406,9 +400,11 @@ export function DocumentConverterView({
       )}
 
       {errorMsg && (
-        <div className="rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 px-4 py-2.5 text-xs text-[#FCA5A5]">
-          {errorMsg}
-        </div>
+        <ErrorLogPanel
+          message={errorMsg}
+          onDismiss={() => setErrorMsg(null)}
+          onOpenLogs={onOpenLogs}
+        />
       )}
 
       {/* SUB-TAB 1: CONVERTER DOCUMENTOS */}

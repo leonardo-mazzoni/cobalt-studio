@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { BatchReportBanner } from "../components/BatchReportBanner";
 import { DropQueuePanel } from "../components/DropQueuePanel";
+import { ErrorLogPanel } from "../components/ErrorLogPanel";
 import {
   pickOutputFolder,
   previewProductStandard,
@@ -38,6 +39,7 @@ interface ProductStandardizerViewProps {
   onSelectFile: (path: string) => void;
   onRemoveFile: (path: string) => void;
   onClearAll: () => void;
+  onOpenLogs: () => void;
 }
 
 const PRESETS_STORAGE_KEY = "cobalt_studio_custom_presets_v1";
@@ -65,6 +67,7 @@ export function ProductStandardizerView({
   onSelectFile,
   onRemoveFile,
   onClearAll,
+  onOpenLogs,
 }: ProductStandardizerViewProps) {
   const [customPresets, setCustomPresets] =
     useState<NamedProductPreset[]>(loadCustomPresets);
@@ -275,13 +278,19 @@ export function ProductStandardizerView({
       </div>
 
       {report && (
-        <BatchReportBanner report={report} onDismiss={() => setReport(null)} />
+        <BatchReportBanner
+          report={report}
+          onDismiss={() => setReport(null)}
+          onOpenLogs={onOpenLogs}
+        />
       )}
 
       {errorMsg && (
-        <div className="rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 px-4 py-2.5 text-xs text-[#FCA5A5]">
-          {errorMsg}
-        </div>
+        <ErrorLogPanel
+          message={errorMsg}
+          onDismiss={() => setErrorMsg(null)}
+          onOpenLogs={onOpenLogs}
+        />
       )}
 
       {/* 3-Column Studio Workspace */}

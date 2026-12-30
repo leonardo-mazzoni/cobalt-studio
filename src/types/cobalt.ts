@@ -142,12 +142,26 @@ export interface RemoveBgBatchRequest {
 export interface AiPreviewResult {
   beforeDataUrl: string;
   afterDataUrl: string;
+  maskDataUrl: string | null;
   providerUsed: string;
   inferenceMs: number;
   originalWidth: number;
   originalHeight: number;
   outputWidth: number;
   outputHeight: number;
+}
+
+export interface EditorImagePreview {
+  dataUrl: string;
+  width: number;
+  height: number;
+}
+
+export interface ExportRefinedCutoutRequest {
+  path: string;
+  editedMaskPngBase64: string;
+  outputDir: string;
+  options: RemoveBgOptions;
 }
 
 export interface UpscaleOptions {

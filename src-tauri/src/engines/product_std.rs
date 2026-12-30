@@ -2,6 +2,7 @@ use crate::engines::image_engine::{
     decode_image_safe, encode_image_bytes, make_preview_data_url, parse_hex_rgb,
     BatchProgressEvent, BatchReport, FileProcessResult,
 };
+use crate::logger;
 use crate::security::{
     atomic_write_bytes, resolve_safe_output_path, sha256_hex, validate_input_file,
     validate_output_dir,
@@ -302,6 +303,15 @@ pub fn run_standardize_batch(
         .par_iter()
         .map(|(idx, raw_path)| {
             let res = standardize_one(*idx + 1, raw_path, &output_dir, &req.config);
+            if !res.success {
+                if let Some(ref err) = res.error {
+                    logger::log_error(
+                        "product_std::batch",
+                        err,
+                        Some(&format!("arquivo={}", raw_path)),
+                    );
+                }
+            }
             let done = completed.fetch_add(1, Ordering::SeqCst) + 1;
             let file_label = Path::new(raw_path)
                 .file_name()

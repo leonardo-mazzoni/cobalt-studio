@@ -206,6 +206,11 @@ export default function App() {
     setSelectedPath(null);
   };
 
+  const handleOpenLogs = useCallback(() => {
+    setSecurityInitialTab("logs");
+    setActiveTab("security");
+  }, []);
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#090B10] text-[#F8FAFC]">
       <Sidebar
@@ -233,6 +238,7 @@ export default function App() {
             onSelectFile={setSelectedPath}
             onRemoveFile={handleRemoveFile}
             onClearAll={handleClearAll}
+            onOpenLogs={handleOpenLogs}
           />
         )}
 
@@ -249,6 +255,7 @@ export default function App() {
             onSelectFile={setSelectedPath}
             onRemoveFile={handleRemoveFile}
             onClearAll={handleClearAll}
+            onOpenLogs={handleOpenLogs}
           />
         )}
 
@@ -265,6 +272,7 @@ export default function App() {
             onSelectFile={setSelectedPath}
             onRemoveFile={handleRemoveFile}
             onClearAll={handleClearAll}
+            onOpenLogs={handleOpenLogs}
           />
         )}
 
@@ -282,10 +290,7 @@ export default function App() {
             }
             onClearDocs={() => setDocs([])}
             onAddImages={handleAddFiles}
-            onOpenLogs={() => {
-              setSecurityInitialTab("logs");
-              setActiveTab("security");
-            }}
+            onOpenLogs={handleOpenLogs}
           />
         )}
 

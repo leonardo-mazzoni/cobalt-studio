@@ -11,6 +11,8 @@ import type {
   DocConvertBatchRequest,
   DocEnginesStatus,
   DocInfo,
+  EditorImagePreview,
+  ExportRefinedCutoutRequest,
   FileProcessResult,
   ImageInfo,
   ImagesToPdfRequest,
@@ -145,11 +147,23 @@ export async function unloadAiModel(): Promise<void> {
   return invoke<void>("unload_ai_model");
 }
 
+export async function getEditorPreview(
+  path: string
+): Promise<EditorImagePreview> {
+  return invoke<EditorImagePreview>("get_editor_preview", { path });
+}
+
 export async function previewAiRemoveBg(
   path: string,
   options: RemoveBgOptions
 ): Promise<AiPreviewResult> {
   return invoke<AiPreviewResult>("preview_ai_remove_bg", { path, options });
+}
+
+export async function exportAiRefinedCutout(
+  request: ExportRefinedCutoutRequest
+): Promise<FileProcessResult> {
+  return invoke<FileProcessResult>("export_ai_refined_cutout", { request });
 }
 
 export async function runAiRemoveBgBatch(

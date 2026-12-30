@@ -5,6 +5,24 @@ Você pode baixar a versão mais recente ou qualquer versão anterior diretament
 
 ---
 
+## [v0.2.6-beta.1] — Editor Interativo de Recorte (Pincel + Varinha Inteligente) & Reformulação UI/UX
+**Canal:** Beta (Pre-release preparatória para `v0.3.0`)
+
+### Novidades — Refino Manual e Seleção Inteligente de Recorte
+- **Editor Interativo de Máscara no Palco de Remoção de Fundo (`CutoutEditorCanvas`):**
+  - **Pincel Restaurar (Manter)** e **Pincel Apagar (Remover):** corrija qualquer área em que a IA tenha apagado demais ou deixado restos de fundo, com sliders de **Tamanho** (`6..140px`), **Suavidade/Feather** (`0..100%`) e cursor visual proporcional.
+  - **Varinha Inteligente — Selecionar Manter & Selecionar Apagar:** clique em uma peça do objeto ou em um vão de fundo e o algoritmo perceptual de crescimento de região (*flood-fill*) recupera ou apaga toda a região semelhante em 1 clique, com **Tolerância de Cor** ajustável.
+  - **Produtividade de Estúdio:** Zoom (`50%..500%` + scroll do mouse), Pan (`Espaço + Arrastar` ou ferramenta Mão), **Desfazer (`Ctrl+Z`) / Refazer (`Ctrl+Y`)** (até 25 passos otimizados em memória), **Resetar para IA**, sobreposição **Ver Máscara** e alternância instantânea **Editar ↔ Comparar Antes/Depois** refletindo seus retoques.
+  - **Exportação em Resolução 100% Original em Rust:** aplica sua máscara editada direto na imagem original do disco (`export_ai_refined_cutout`) com *defringe*, fundo transparente/sólido ou **Preset de Catálogo Padronizado**, escrita atômica e remoção automática de EXIF.
+
+### Reformulação de UI/UX & Diagnóstico Imediato
+- **Layout Canvas-First no Estúdio IA:** fila transformada em **Filmstrip horizontal compacta** no topo, ampliando o palco de edição para **8 de 12 colunas** e organizando o painel direito em **3 passos claros** (*1. Recortar com IA → 2. Refino & Fundo → 3. Salvar*).
+- **Borracha Mágica (LaMa) em Alta Definição:** agora carrega a imagem do editor em até `1280px` (em vez de miniatura) para traços muito mais precisos.
+- **Erro + Log Técnico Imediato em Todas as Abas (`ErrorLogPanel` & `BatchReportBanner`):** sempre que ocorrer um erro, o aplicativo exibe imediatamente o **motivo claro** seguido do **log técnico** com botões **Copiar Log**, **Exportar .txt** e **Abrir Histórico**.
+- **Sidebar Polida:** corrigido truncamento do rótulo *Documentos* e melhor aproveitamento horizontal.
+
+---
+
 ## [v0.2.5-beta.3] — Fase 3 (Beta): Logs Exportáveis + Correção Real DOCX ↔ PDF
 **Canal:** Beta (Pre-release de testes)
 

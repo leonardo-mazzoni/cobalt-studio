@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { BatchReportBanner } from "../components/BatchReportBanner";
 import { DropQueuePanel } from "../components/DropQueuePanel";
+import { ErrorLogPanel } from "../components/ErrorLogPanel";
 import { convertImagesBatch, pickOutputFolder } from "../lib/tauriApi";
 import type {
   BatchProgressEvent,
@@ -28,6 +29,7 @@ interface ImageConverterViewProps {
   onSelectFile: (path: string) => void;
   onRemoveFile: (path: string) => void;
   onClearAll: () => void;
+  onOpenLogs: () => void;
 }
 
 const FORMATS = [
@@ -52,6 +54,7 @@ export function ImageConverterView({
   onSelectFile,
   onRemoveFile,
   onClearAll,
+  onOpenLogs,
 }: ImageConverterViewProps) {
   const [targetFormat, setTargetFormat] = useState("webp");
   const [quality, setQuality] = useState(90);
@@ -140,13 +143,19 @@ export function ImageConverterView({
       </div>
 
       {report && (
-        <BatchReportBanner report={report} onDismiss={() => setReport(null)} />
+        <BatchReportBanner
+          report={report}
+          onDismiss={() => setReport(null)}
+          onOpenLogs={onOpenLogs}
+        />
       )}
 
       {errorMsg && (
-        <div className="rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 px-4 py-3 text-xs text-[#FCA5A5]">
-          {errorMsg}
-        </div>
+        <ErrorLogPanel
+          message={errorMsg}
+          onDismiss={() => setErrorMsg(null)}
+          onOpenLogs={onOpenLogs}
+        />
       )}
 
       {/* Main Grid */}

@@ -1,3 +1,4 @@
+use crate::logger;
 use crate::security::{
     atomic_write_bytes, image_decode_limits, resolve_safe_output_path, sha256_hex,
     validate_input_file, validate_output_dir,
@@ -319,6 +320,15 @@ pub fn run_convert_batch(req: ConvertBatchRequest, app: &AppHandle) -> Result<Ba
         .par_iter()
         .map(|raw_path| {
             let res = convert_one(raw_path, &output_dir, &req);
+            if !res.success {
+                if let Some(ref err) = res.error {
+                    logger::log_error(
+                        "image_engine::convert",
+                        err,
+                        Some(&format!("arquivo={} | destino=.{}", raw_path, req.target_format)),
+                    );
+                }
+            }
             let done = completed.fetch_add(1, Ordering::SeqCst) + 1;
             let file_label = Path::new(raw_path)
                 .file_name()

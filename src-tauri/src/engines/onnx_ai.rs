@@ -3,6 +3,7 @@ use crate::engines::image_engine::{
     BatchProgressEvent, BatchReport, FileProcessResult,
 };
 use crate::engines::product_std::{render_standardized_image, ProductPresetConfig};
+use crate::logger;
 use crate::models::manager::{find_model_spec, get_installed_model_path, models_dir};
 use crate::security::{
     atomic_write_bytes, resolve_safe_output_path, sha256_hex, validate_input_file,
@@ -74,12 +75,30 @@ pub struct RemoveBgBatchRequest {
 pub struct AiPreviewResult {
     pub before_data_url: String,
     pub after_data_url: String,
+    pub mask_data_url: Option<String>,
     pub provider_used: String,
     pub inference_ms: u64,
     pub original_width: u32,
     pub original_height: u32,
     pub output_width: u32,
     pub output_height: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorImagePreview {
+    pub data_url: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportRefinedCutoutRequest {
+    pub path: String,
+    pub edited_mask_png_base64: String,
+    pub output_dir: String,
+    pub options: RemoveBgOptions,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -148,6 +167,13 @@ pub fn unload_active_model() -> Result<(), String> {
     let mut guard = session_store()
         .lock()
         .map_err(|_| "Falha ao acessar cache da sessão ONNX.".to_string())?;
+    if let Some(ref s) = *guard {
+        logger::log_info(
+            "onnx_ai::vram",
+            &format!("Modelo '{}' descarregado da memória.", s.model_id),
+            Some(&format!("provider={}", s.provider_label)),
+        );
+    }
     *guard = None;
     Ok(())
 }
@@ -176,7 +202,18 @@ fn build_session_for_model(
         })();
 
         if let Ok(session) = dml_attempt {
+            logger::log_info(
+                "onnx_ai::session",
+                &format!("Sessão ONNX carregada em DirectML (GPU): {}", model_id),
+                Some(&format!("arquivo={}", model_path.display())),
+            );
             return Ok((session, "DirectML (GPU)".to_string()));
+        } else if let Err(e) = dml_attempt {
+            logger::log_warn(
+                "onnx_ai::session",
+                &format!("DirectML indisponível para '{}', alternando para CPU.", model_id),
+                Some(&e.to_string()),
+            );
         }
     }
 
@@ -187,7 +224,11 @@ fn build_session_for_model(
             .with_intra_threads(threads)?
             .commit_from_file(&model_path)
     })()
-    .map_err(|e| format!("Falha ao carregar modelo ONNX '{}': {}", model_id, e))?;
+    .map_err(|e| {
+        let msg = format!("Falha ao carregar modelo ONNX '{}': {}", model_id, e);
+        logger::log_error("onnx_ai::session", &msg, Some(&format!("arquivo={}", model_path.display())));
+        msg
+    })?;
 
     let label = if model_id == "lama-inpaint" {
         format!("CPU Multi-core ({} threads • FFC seguro)", threads)
@@ -342,13 +383,13 @@ fn defringe_edges(rgba: &mut RgbaImage) {
     }
 }
 
-pub fn remove_background_dynamic(
+pub fn remove_background_with_mask(
     src_img: &DynamicImage,
     model_id: &str,
     prefer_gpu: bool,
     defringe: bool,
     edge_softness: f32,
-) -> Result<(DynamicImage, String, u64), String> {
+) -> Result<(DynamicImage, GrayImage, String, u64), String> {
     let spec = find_model_spec(model_id)?;
     if spec.category != "background_removal" {
         return Err(format!("O modelo '{}' não é de remoção de fundo.", spec.name));
@@ -444,7 +485,19 @@ pub fn remove_background_dynamic(
     }
 
     let elapsed = started.elapsed().as_millis() as u64;
-    Ok((DynamicImage::ImageRgba8(out_rgba), provider, elapsed))
+    Ok((DynamicImage::ImageRgba8(out_rgba), resized_mask, provider, elapsed))
+}
+
+pub fn remove_background_dynamic(
+    src_img: &DynamicImage,
+    model_id: &str,
+    prefer_gpu: bool,
+    defringe: bool,
+    edge_softness: f32,
+) -> Result<(DynamicImage, String, u64), String> {
+    let (cutout, _, provider, elapsed) =
+        remove_background_with_mask(src_img, model_id, prefer_gpu, defringe, edge_softness)?;
+    Ok((cutout, provider, elapsed))
 }
 
 fn compose_bg_result(cutout: DynamicImage, opts: &RemoveBgOptions) -> DynamicImage {
@@ -472,37 +525,229 @@ fn compose_bg_result(cutout: DynamicImage, opts: &RemoveBgOptions) -> DynamicIma
     cutout
 }
 
+pub fn get_editor_image_preview(raw_path: &str) -> Result<EditorImagePreview, String> {
+    let canonical = validate_input_file(raw_path).map_err(|e| {
+        logger::log_error("onnx_ai::editor_preview", &e, Some(raw_path));
+        e
+    })?;
+    let (src_img, _) = decode_image_safe(&canonical).map_err(|e| {
+        logger::log_error("onnx_ai::editor_preview", &e, Some(&canonical.display().to_string()));
+        e
+    })?;
+    let (w, h) = (src_img.width(), src_img.height());
+    let data_url = make_preview_data_url(&src_img, 1280)?;
+    Ok(EditorImagePreview {
+        data_url,
+        width: w,
+        height: h,
+    })
+}
+
 pub fn preview_remove_background(
     raw_path: &str,
     opts: &RemoveBgOptions,
 ) -> Result<AiPreviewResult, String> {
-    let canonical = validate_input_file(raw_path)?;
-    let (src_img, _) = decode_image_safe(&canonical)?;
+    let canonical = validate_input_file(raw_path).map_err(|e| {
+        logger::log_error("onnx_ai::remove_bg", &e, Some(raw_path));
+        e
+    })?;
+    let (src_img, _) = decode_image_safe(&canonical).map_err(|e| {
+        logger::log_error("onnx_ai::remove_bg", &e, Some(&canonical.display().to_string()));
+        e
+    })?;
     let (orig_w, orig_h) = (src_img.width(), src_img.height());
 
-    let (cutout, provider, ms) = remove_background_dynamic(
+    let (cutout, mask_gray, provider, ms) = remove_background_with_mask(
         &src_img,
         &opts.model_id,
         opts.prefer_gpu,
         opts.defringe,
         opts.edge_softness,
-    )?;
+    )
+    .map_err(|e| {
+        logger::log_error(
+            "onnx_ai::remove_bg",
+            &format!("Falha ao remover fundo com '{}': {}", opts.model_id, e),
+            Some(&format!("arquivo={}", canonical.display())),
+        );
+        e
+    })?;
 
     let final_img = compose_bg_result(cutout, opts);
     let (out_w, out_h) = (final_img.width(), final_img.height());
 
-    let before_data_url = make_preview_data_url(&src_img, 760)?;
-    let after_data_url = make_preview_data_url(&final_img, 760)?;
+    // Resolução de preview alta (até 1280px) para edição manual precisa no canvas
+    let before_data_url = make_preview_data_url(&src_img, 1280)?;
+    let after_data_url = make_preview_data_url(&final_img, 1280)?;
+    let mask_data_url = make_preview_data_url(&DynamicImage::ImageLuma8(mask_gray), 1280)?;
+
+    logger::log_info(
+        "onnx_ai::remove_bg",
+        &format!("Recorte IA concluído em {}ms ({})", ms, provider),
+        Some(&format!(
+            "modelo={} | {}x{} | arquivo={}",
+            opts.model_id,
+            orig_w,
+            orig_h,
+            canonical.display()
+        )),
+    );
 
     Ok(AiPreviewResult {
         before_data_url,
         after_data_url,
+        mask_data_url: Some(mask_data_url),
         provider_used: provider,
         inference_ms: ms,
         original_width: orig_w,
         original_height: orig_h,
         output_width: out_w,
         output_height: out_h,
+    })
+}
+
+/// Decodifica máscara grayscale (0..255) editada pelo usuário no canvas interativo,
+/// preservando bordas suaves (antialiasing/feather) ao redimensionar para a resolução original.
+fn decode_alpha_mask_base64(
+    mask_b64: &str,
+    target_w: u32,
+    target_h: u32,
+) -> Result<GrayImage, String> {
+    let cleaned = mask_b64
+        .split_once(',')
+        .map(|(_, data)| data)
+        .unwrap_or(mask_b64)
+        .trim();
+
+    let raw = BASE64
+        .decode(cleaned)
+        .map_err(|e| format!("Máscara editada base64 inválida: {}", e))?;
+
+    let mask_dyn = image::load_from_memory(&raw)
+        .map_err(|e| format!("Falha ao decodificar PNG da máscara editada: {}", e))?;
+
+    let rgba = mask_dyn.to_rgba8();
+    let (mw, mh) = rgba.dimensions();
+    let mut gray = GrayImage::new(mw, mh);
+    for (x, y, p) in rgba.enumerate_pixels() {
+        let lum = ((p[0] as u16 * 77 + p[1] as u16 * 150 + p[2] as u16 * 29) >> 8) as u16;
+        let val = ((lum * p[3] as u16) / 255).min(255) as u8;
+        gray.put_pixel(x, y, Luma([val]));
+    }
+
+    if mw != target_w || mh != target_h {
+        Ok(imageops::resize(&gray, target_w, target_h, FilterType::Triangle))
+    } else {
+        Ok(gray)
+    }
+}
+
+/// Aplica a máscara refinada manualmente pelo usuário sobre a imagem em resolução 100% original
+/// e salva com defringe, fundo sólido/padronizador opcional, escrita atômica e remoção de EXIF.
+pub fn export_refined_cutout(req: ExportRefinedCutoutRequest) -> Result<FileProcessResult, String> {
+    let canonical = validate_input_file(&req.path).map_err(|e| {
+        logger::log_error("onnx_ai::refined_export", &e, Some(&req.path));
+        e
+    })?;
+    let output_dir = validate_output_dir(&req.output_dir).map_err(|e| {
+        logger::log_error("onnx_ai::refined_export", &e, Some(&req.output_dir));
+        e
+    })?;
+    let input_bytes = fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
+
+    let (src_img, _) = decode_image_safe(&canonical).map_err(|e| {
+        logger::log_error(
+            "onnx_ai::refined_export",
+            &e,
+            Some(&canonical.display().to_string()),
+        );
+        e
+    })?;
+
+    let orig_rgba = src_img.to_rgba8();
+    let (orig_w, orig_h) = orig_rgba.dimensions();
+    let mask = decode_alpha_mask_base64(&req.edited_mask_png_base64, orig_w, orig_h).map_err(|e| {
+        logger::log_error("onnx_ai::refined_export", &e, None);
+        e
+    })?;
+
+    let mut out_rgba = RgbaImage::new(orig_w, orig_h);
+    for (x, y, orig_p) in orig_rgba.enumerate_pixels() {
+        let ma = mask.get_pixel(x, y)[0];
+        let combined_alpha = ((orig_p[3] as u16 * ma as u16) / 255) as u8;
+        out_rgba.put_pixel(x, y, Rgba([orig_p[0], orig_p[1], orig_p[2], combined_alpha]));
+    }
+
+    if req.options.defringe {
+        defringe_edges(&mut out_rgba);
+    }
+
+    let final_img = compose_bg_result(DynamicImage::ImageRgba8(out_rgba), &req.options);
+    let fmt = req
+        .options
+        .apply_product_preset
+        .as_ref()
+        .map(|p| p.output_format.as_str())
+        .unwrap_or(req.options.output_format.as_str());
+    let quality = req
+        .options
+        .apply_product_preset
+        .as_ref()
+        .map(|p| p.quality)
+        .unwrap_or(req.options.quality);
+    let bg_hex = req.options.solid_bg_hex.as_deref().unwrap_or("#FFFFFF");
+
+    let (encoded, ext, w, h) = encode_image_bytes(&final_img, fmt, quality, "default", bg_hex)
+        .map_err(|e| {
+            logger::log_error("onnx_ai::refined_export", &e, None);
+            e
+        })?;
+
+    let orig_stem = canonical
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("imagem");
+    let stem = if req.options.apply_product_preset.is_some() {
+        format!("{}_recorte_padrao", orig_stem)
+    } else {
+        format!("{}_sem_fundo_editado", orig_stem)
+    };
+
+    let out_path = resolve_safe_output_path(
+        &output_dir,
+        &stem,
+        ext,
+        req.options.overwrite_existing,
+        &canonical,
+    )?;
+
+    let hash = sha256_hex(&encoded);
+    let out_bytes = encoded.len() as u64;
+    atomic_write_bytes(&out_path, &encoded).map_err(|e| {
+        logger::log_error("onnx_ai::refined_export", &e, Some(&out_path.display().to_string()));
+        e
+    })?;
+
+    logger::log_info(
+        "onnx_ai::refined_export",
+        &format!("Recorte refinado exportado em resolução total ({}x{}).", w, h),
+        Some(&format!(
+            "saida={} | bytes={}",
+            out_path.display(),
+            out_bytes
+        )),
+    );
+
+    Ok(FileProcessResult {
+        input_path: canonical.to_string_lossy().to_string(),
+        output_path: Some(out_path.to_string_lossy().to_string()),
+        input_bytes,
+        output_bytes: out_bytes,
+        width: w,
+        height: h,
+        sha256: Some(hash),
+        success: true,
+        error: None,
     })
 }
 
@@ -879,6 +1124,7 @@ pub fn preview_upscale_2x(
     Ok(AiPreviewResult {
         before_data_url,
         after_data_url,
+        mask_data_url: None,
         provider_used: provider,
         inference_ms: ms,
         original_width: orig_w,
@@ -1268,6 +1514,7 @@ pub fn preview_inpaint_lama(
     Ok(AiPreviewResult {
         before_data_url,
         after_data_url,
+        mask_data_url: None,
         provider_used: provider,
         inference_ms: ms,
         original_width: orig_w,
@@ -1436,5 +1683,56 @@ mod tests {
         assert_eq!(orig_corner, new_corner);
 
         unload_active_model().expect("unload VRAM LaMa");
+    }
+
+    #[test]
+    fn export_refined_cutout_applies_edited_mask_full_res() {
+        let tmp = std::env::temp_dir().join("cobalt_refined_cutout_test");
+        let _ = fs::create_dir_all(&tmp);
+        let src_path = tmp.join("source_400x300.png");
+
+        // Imagem original 400x300 azul cobalto opaca
+        let src = RgbaImage::from_pixel(400, 300, Rgba([37, 99, 235, 255]));
+        src.save(&src_path).expect("salvar imagem de teste");
+
+        // Máscara editada em 200x150 (simulando canvas): metade esquerda 255 (manter), metade direita 0 (apagar)
+        let mut mask = RgbaImage::from_pixel(200, 150, Rgba([0, 0, 0, 255]));
+        for y in 0..150 {
+            for x in 0..100 {
+                mask.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        let mask_url = make_preview_data_url(&DynamicImage::ImageRgba8(mask), 400)
+            .expect("codificar mascara base64");
+
+        let req = ExportRefinedCutoutRequest {
+            path: src_path.to_string_lossy().to_string(),
+            edited_mask_png_base64: mask_url,
+            output_dir: tmp.to_string_lossy().to_string(),
+            options: RemoveBgOptions {
+                model_id: "birefnet-lite".to_string(),
+                prefer_gpu: true,
+                defringe: true,
+                edge_softness: 0.4,
+                output_format: "png".to_string(),
+                quality: 92,
+                solid_bg_hex: None,
+                apply_product_preset: None,
+                overwrite_existing: true,
+            },
+        };
+
+        let res = export_refined_cutout(req).expect("export_refined_cutout deve funcionar");
+        assert!(res.success);
+        assert_eq!((res.width, res.height), (400, 300));
+        let out_file = res.output_path.expect("deve retornar caminho de saída");
+        let (decoded, _) = decode_image_safe(Path::new(&out_file)).expect("decodificar saída");
+        let rgba = decoded.to_rgba8();
+
+        // Metade esquerda preservada (opaca) e metade direita apagada (transparente)
+        assert_eq!(rgba.get_pixel(50, 150)[3], 255);
+        assert_eq!(rgba.get_pixel(350, 150)[3], 0);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
